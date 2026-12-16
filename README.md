@@ -12,10 +12,10 @@ checks across crypto, forensics, web, RE/pwn, and intel, and reports
 findings with honest confidence labels.
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-69%20passed-brightgreen)](#tests)
+[![Tests](https://img.shields.io/badge/tests-141%20passed-brightgreen)](#tests)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-zero-success)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.1.0-purple)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-6.2.0-purple)](CHANGELOG.md)
 
 </div>
 
@@ -94,13 +94,18 @@ Use PwnPal only on challenges and systems you're authorized to test.
   Honest caveat: VeToD enforces domain scope (exact/wildcard,
   fail-closed), per-target rate limits, and evidence logging — it has
   **no** method/path/IP/port allowlists, and PwnPal builds no second proxy.
+  PwnPal's side is fail-closed too: no proxy = no fetch, `no_proxy`
+  never bypasses, target names are resolved by the proxy only (DNS
+  rebinding cannot steer a direct connection — there is none), and
+  redirects to internal hosts (any IP encoding), bad schemes,
+  https→http downgrades, or out-of-scope hosts are refused.
 - OSINT is public-source only: no facial recognition, no doxxing.
 
 ## Tests
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q        # 69 passed
+python -m pytest -q        # 141 passed
 ruff check src tests       # clean
 mypy src                   # strict, clean
 ```
@@ -116,6 +121,12 @@ fresh blind score). A second, fresh held-out set scored 6/12 at V6.0;
 V6.1 (confidence honesty + coverage) re-runs it at **8/12 solved —
 8/9 flag-bearing, 3/3 partial-ceiling hypotheses, 0 LIKELY false
 positives** — see [BLIND_TEST_V6_FRESH.md](BLIND_TEST_V6_FRESH.md).
+A third fresh set (new constructions: Morse, Caesar, EXIF/PDF/SQLite,
+chr-lists, git objects, split TXT records, Wiener, SSTI/delegatecall/
+padding-oracle ceilings) scored **3/9 flag-bearing solved, 2/3
+partial-ceiling, 1 LIKELY false positive** — recall outside the
+implemented families is the current gap; see
+[BLIND_TEST_3.md](BLIND_TEST_3.md).
 
 ## Roadmap
 
@@ -128,6 +139,7 @@ positives** — see [BLIND_TEST_V6_FRESH.md](BLIND_TEST_V6_FRESH.md).
 | V5 | Modes, team board, plugin SDK, mascot CLI | ✅ Done |
 | V6 | Blind-test hardening: prose tokens, XOR/Vigenère/hash solvers, carving, FP gating, VeToD fail-closed | ✅ Done |
 | V6.1 | Confidence honesty (thin-margin GUESS), prose gating, RSA common-modulus, ECB detector, PHP SQLi, DMS coords | ✅ Done |
+| V6.2 | VeToD proxy security: guarded redirects, internal-host parsing, rebinding/no_proxy tests; blind set #3 | ✅ Done |
 | V7 | Optional free/local AI provider — fully usable without | 🔭 Future |
 
 ## Limitations (honest)

@@ -11,7 +11,7 @@ Input challenge → classify → hypotheses → safe tool execution → evidence
 - Modular plugins per category; core works without AI.
 
 ## Stack (free)
-Python 3.11+, Typer CLI + FastAPI local web UI later, SQLite, Pydantic, pytest/ruff/mypy, Docker/Podman optional sandbox.
+Python 3.11+, stdlib-only runtime (argparse CLI, SQLite evidence store; zero runtime dependencies as shipped), pytest/ruff/mypy for dev. Optional local web UI / AI provider are V7-future, not present.
 Tools if present (detect, don't require): file, strings, exiftool, binwalk, tshark, foremost, steghide, zsteg, john/hashcat, ghidra/radare2, gdb/pwntools, z3, sqlmap/nmap (authorized CTF only), ffmpeg, tshark, volatility3.
 
 ## Architecture
@@ -37,7 +37,10 @@ V2 Web deep — DONE 16 Dec: source audit, JWT decode, VeToD GET probes.
 V3 RE/Pwn — DONE 16 Dec: ELF/PE static triage, scaffold, never executes.
 V4 OSINT/blockchain/AI-ML/hardware — DONE 16 Dec: hint/checklist module.
 V5 Assisted/Learning, team board, timed mode, plugin SDK — DONE 16 Dec.
-V6 Optional AI provider interface (user-supplied/free/local models), fully usable without it.
+V6 Blind-test hardening — DONE 16 Dec (6.0.0): prose token extraction, repeating-XOR/Vigenere/hash solvers, archive carving, FP gating, VeToD fail-closed (no_proxy bypass closed).
+V6.1 Confidence honesty + coverage — DONE 16 Dec (6.1.0): thin-margin solver keys downgrade to GUESS, prose gating, RSA common-modulus, ECB detector, PHP SQLi taint, DMS coordinates.
+V6.2 Proxy security + docs sync — DONE 16 Dec (6.2.0): VeToD fetch actually proxies (hostport bug fixed), guarded redirects (internal/scheme/downgrade/out-of-scope refused), internal-host parsing in all IP encodings, DNS-rebinding/no_proxy/proxy-failure tests, blind set #3.
+V7 Optional AI provider interface (user-supplied/free/local models), fully usable without it — FUTURE, not started.
 
 ## Testing
 Fixture challenges per category with known flags + decoys; false-positive tests; sandbox escape/zip-slip tests; deterministic reports; CI matrix.
@@ -65,4 +68,12 @@ Solve easy/medium fixture set end-to-end, useful evidence on hard ones, zero unl
 - Tool adapters first: exiftool, binwalk, steghide — pin detected versions in fixtures, golden-output tests before hypothesis-engine integration.
 
 ## Progress
-- V2–V5 shipped as 5.0.0 on 16 Dec 2026: 15 tests passed, ruff + mypy strict clean. Not pushed/published.
+- V1 MVP, V2–V5 shipped as 5.0.0, mascot CLI 5.1.x — 16 Dec 2026.
+- Launched on GitHub (rithinkrishnakv/PwnPal) at 5.1.1, 16 Dec 2026.
+- V6.0.0 blind-test hardening (blind #1: 4/12 -> 11/12 re-run), V6.1.0
+  confidence honesty (fresh blind #2: 6/12 -> 8/12 re-run, 8/9
+  flag-bearing + 3/3 ceiling, 0 LIKELY FP).
+- V6.2.0 proxy security pass + blind set #3 (fresh constructions:
+  3/9 flag-bearing solved, 2/3 ceiling, 1 LIKELY FP — see
+  BLIND_TEST_3.md). 141 tests, ruff + mypy strict clean.
+- Current version: 6.2.0 (pyproject / README badges are canonical).

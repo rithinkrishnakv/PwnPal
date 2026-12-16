@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 from ..flags import find_flags
 from ..models import Artifact, Confidence, Finding, Hypothesis, RawResult
+from ..vetod import normalize_host
 from .base import BasePlugin
 
 Fetcher = Callable[[str], bytes]
@@ -164,15 +165,21 @@ def probe_paths(base_url: str, paths: list[str], scope_hosts: tuple[str, ...],
                 fetcher: Fetcher, limiter: RateLimiter | None = None,
                 max_requests: int = 20) -> list[str]:
     """GET-only probes. Caller supplies VeToD-backed fetcher; scope is exact-host."""
-    host = urlparse(base_url).hostname or ""
-    if host not in scope_hosts:
-        raise ValueError(f"host {host!r} not in allowlisted scope {scope_hosts}")
+    parsed = urlparse(base_url)
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        raise ValueError(f"probe base must be http(s) without credentials: {base_url!r}")
+    host = normalize_host(parsed.hostname or "")
+    scope = tuple(normalize_host(h) for h in scope_hosts)
+    if not host or host not in scope:
+        raise ValueError(f"host {host!r} not in allowlisted scope {scope}")
     if len(paths) > max_requests:
         raise ValueError(f"too many probe paths (cap {max_requests})")
     limiter = limiter or RateLimiter()
     results: list[str] = []
     for path in paths:
-        if not path.startswith("/") or "://" in path:
+        if (not path.startswith("/") or path.startswith("//") or "://" in path
+                or "\\" in path
+                or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in path)):
             raise ValueError(f"probe path must be relative: {path!r}")
         limiter.wait()
         body = fetcher(base_url.rstrip("/") + path)

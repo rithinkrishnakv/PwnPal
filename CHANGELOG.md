@@ -1,5 +1,35 @@
 # Changelog
 
+## 6.2.0 — VeToD proxy security + blind set #3 (16 Dec 2026)
+- **VeToD fetch actually proxies now.** The always-proxy handler passed
+  the full proxy URL to `set_proxy()` (which wants host:port), so
+  urllib tried to resolve `http://host:port` as a DNS name and every
+  proxied fetch failed — the dead-proxy test passed for the wrong
+  reason. Fixed; a fake-proxy test now proves absolute-URI requests
+  reach the proxy and the target sees zero direct hits.
+- **Guarded redirects**: only http(s), no embedded credentials, no
+  https->http downgrade, redirect host must stay in `--scope-host`
+  scope when set, and redirects to internal hosts are refused unless
+  the initial URL was that same internal host. Redirect loop capped.
+- **Internal-host parsing, not blocklists**: loopback/private/
+  link-local/reserved detection across dotted, octal, hex, short and
+  single-integer IPv4 forms, IPv6 incl. v4-mapped, and localhost names.
+- **No fallback surface**: opener is built with an explicit handler
+  set (no FTP/file/data handlers for a redirect to land on), invalid
+  proxy URLs refused without echoing credentials, target URLs with
+  embedded credentials / whitespace / bad ports refused, probe paths
+  reject `//host`, backslash and control characters, scope comparison
+  is case/trailing-dot normalised.
+- **Tests 69 -> 141**: fake-proxy suite covering internal targets in
+  every IP encoding, no_proxy variants, DNS-rebinding simulation
+  (target name never resolved locally), redirect escapes, proxy
+  403/dead/invalid, and probe scope hardening.
+- **Blind set #3** (fresh constructions, no tuning): 3/9 flag-bearing
+  solved, 2/3 partial-ceiling, 1 LIKELY FP (template placeholder).
+  See BLIND_TEST_3.md; ranked fixes recorded, none applied this pass.
+- **PLAN.md synced** to shipped reality (V6/V6.1/V6.2 done, V7 future
+  optional AI; stdlib-only stack as built).
+
 ## 6.1.0 — confidence honesty + coverage (16 Dec 2026)
 - **Thin-margin solver keys downgrade to GUESS.** Repeating-XOR columns
   won by <0.30 log-likelihood/byte (or <8 bytes) and Vigenere columns

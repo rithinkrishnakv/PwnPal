@@ -291,9 +291,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "probe":
             config = VeToDConfig.from_env()
             with Spinner("probing via VeToD", enabled=disp.pretty):
-                lines = probe_paths(args.base_url, args.path,
-                                    tuple(args.scope_host), config.fetch,
-                                    RateLimiter(args.interval))
+                scope = tuple(args.scope_host)
+                lines = probe_paths(
+                    args.base_url, args.path, scope,
+                    lambda url: config.fetch(url, allowed_hosts=scope),
+                    RateLimiter(args.interval))
             if disp.json:
                 print(json.dumps({"results": lines, "caveat": CAVEAT},
                                  indent=2))
