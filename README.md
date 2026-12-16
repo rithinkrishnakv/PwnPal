@@ -1,6 +1,6 @@
 <div align="center">
 
-![PwnPal](assets/github-social-preview.png)
+![PwnPal](assets/pwnpal-banner.png)
 
 # ♟️ PwnPal
 
