@@ -1,0 +1,68 @@
+# PwnPal — Universal CTF Assistant Plan
+Budget: ₹0. Offline-first, optional AI later. No paid APIs/services.
+
+## Vision
+Input challenge → classify → hypotheses → safe tool execution → evidence → verified flag candidate or next steps. Modes: Autonomous, Assisted, Learning.
+
+## Principles
+- Evidence over guesses; label CONFIRMED / LIKELY / GUESS, challenge name + points always.
+- Sandbox untrusted files/binaries; never auto-run executables on host, no destructive actions, network only to challenge URL with rate limits.
+- Reproducible: every finding stores command/script, input hash, output, timestamp.
+- Modular plugins per category; core works without AI.
+
+## Stack (free)
+Python 3.11+, Typer CLI + FastAPI local web UI later, SQLite, Pydantic, pytest/ruff/mypy, Docker/Podman optional sandbox.
+Tools if present (detect, don't require): file, strings, exiftool, binwalk, tshark, foremost, steghide, zsteg, john/hashcat, ghidra/radare2, gdb/pwntools, z3, sqlmap/nmap (authorized CTF only), ffmpeg, tshark, volatility3.
+
+## Architecture
+1. Intake: text, files, ZIP (safe extract, zip-slip guard), URL, hashes/encoded strings; SHA256 inventory.
+2. Fingerprint/classify: magic bytes, extensions, entropy, strings, metadata, URL/source signals; multi-label scores.
+3. Hypothesis engine: rule packs generate ranked hypotheses with cost/risk/expected evidence.
+4. Tool runner: allowlisted commands, timeouts, resource caps, captured stdout/stderr, no shell injection.
+5. Evidence store: SQLite + artifacts folder; findings, failed attempts, scripts.
+6. Flag engine: regex formats, entropy/context scoring, decode chains, verification hooks; never claim guess as solved.
+7. Report: Markdown/HTML writeup, solved/unsolved board, paste-ready teammate handoff.
+
+## MVP (V1)
+CLI: `ctf analyze <path|text|url>`
+- Intake + classification
+- Crypto/encoding: Base64/32/58/85, hex, ROT/Caesar, XOR single/multi-byte, Vigenere hints, hash ID, RSA weak-parameter checks (small e, common modulus, Wiener where safe)
+- Forensics/stego: metadata, strings, embedded files, ZIP/PNG/JPEG/WAV checks, PCAP summary
+- Web recon: headers, robots, source comments, common paths (rate-limited), JWT decode (no forging by default)
+- Misc/programming: decode chains, regex extraction, script scaffolds
+- Evidence report + flag candidates
+
+## Roadmap
+V2 Web deep — DONE 16 Dec: source audit, JWT decode, VeToD GET probes.
+V3 RE/Pwn — DONE 16 Dec: ELF/PE static triage, scaffold, never executes.
+V4 OSINT/blockchain/AI-ML/hardware — DONE 16 Dec: hint/checklist module.
+V5 Assisted/Learning, team board, timed mode, plugin SDK — DONE 16 Dec.
+V6 Optional AI provider interface (user-supplied/free/local models), fully usable without it.
+
+## Testing
+Fixture challenges per category with known flags + decoys; false-positive tests; sandbox escape/zip-slip tests; deterministic reports; CI matrix.
+
+## Risks
+Scope creep (MVP first), unsafe binaries (sandbox), false flags (confidence labels), tool absence (graceful degradation), laptop resources (caps/timeouts).
+
+## Success
+Solve easy/medium fixture set end-to-end, useful evidence on hard ones, zero unlabelled guesses, ₹0 running cost.
+
+## Amendments (16 Dec review)
+- CTFd integration in MVP: pull challenges/points/descriptions/attachments via /api/v1/challenges with user token; flag submission opt-in only, never automatic, only CONFIRMED candidates, show exact flag/challenge before submit.
+- Crypto: detect optional RsaCtfTool for known RSA weaknesses; keep native encoding/XOR/Vigenere chain solver.
+- Web traffic through VeToD proxy (domain scope, fail-closed, rate limit, evidence log) instead of new safety layer; note VeToD has no method/path/IP/port allowlists.
+- Automatic decoder chaining: bounded depth 3–4 BFS/DFS over decode primitives, flag-regex + entropy/context check after every step, prune duplicates/size blowup, record full chain.
+- Wordlists: detect rockyou.txt, fallback small built-in list, user wordlist path; feed steghide/john/hashcat with caps/timeouts.
+- Plugin interface from V1: Protocol/ABC (detect, hypotheses, run, parse, report), even if only 2 plugins initially.
+- Evidence hash-chain: each finding includes prev_hash + own SHA256 over canonical record; tamper-evident writeups.
+- Tool adapters: per-tool version detection + parser adapters, golden-output tests per supported version; hypothesis engine consumes normalized findings only.
+
+## Pre-code decisions (16 Dec)
+- Plugin Protocol: detect(artifact)->bool, hypotheses(artifact)->list[Hypothesis], run(hypothesis)->RawResult, parse(raw)->Finding, report(finding)->str. First plugins: crypto/encoding, forensics/stego.
+- Evidence hash-chain is per-challenge (genesis = challenge input hash), not global.
+- CTFd submit: CLI confirmation + cooldown, one challenge per confirmation, autonomous mode cannot submit; rate-limit submissions, log response.
+- Tool adapters first: exiftool, binwalk, steghide — pin detected versions in fixtures, golden-output tests before hypothesis-engine integration.
+
+## Progress
+- V2–V5 shipped as 5.0.0 on 16 Dec 2026: 15 tests passed, ruff + mypy strict clean. Not pushed/published.

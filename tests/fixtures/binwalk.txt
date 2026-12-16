@@ -1,0 +1,4 @@
+DECIMAL       HEXADECIMAL     DESCRIPTION
+--------------------------------------------------------------------------------
+0             0x0             PNG image, 10 x 10
+1234          0x4D2           Zip archive data

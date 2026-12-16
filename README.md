@@ -1,0 +1,135 @@
+<div align="center">
+
+![PwnPal](assets/github-social-preview.png)
+
+# ♟️ PwnPal
+
+### Your pawn, your pal — evidence-labelled flags
+
+**Offline-first universal CTF assistant.** Drop in a challenge file, text,
+ZIP, binary, or source — PwnPal classifies it, runs hypothesis-driven
+checks across crypto, forensics, web, RE/pwn, and intel, and reports
+findings with honest confidence labels.
+
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
+[![Tests](https://img.shields.io/badge/tests-34%20passed-brightgreen)](#tests)
+[![Dependencies](https://img.shields.io/badge/runtime%20deps-zero-success)](pyproject.toml)
+[![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![Version](https://img.shields.io/badge/version-5.1.1-purple)](CHANGELOG.md)
+
+</div>
+
+> **Nothing is `CONFIRMED` until a checker or CTFd accepts it.**
+> Every flag candidate is labelled `CONFIRMED` / `LIKELY` / `GUESS`,
+> decoys are forced to `GUESS`, and guesses are never submitted.
+
+![PwnPal CLI](assets/cli-banner.png)
+
+## Quick start
+
+```bash
+git clone https://github.com/rithinkrishnakv/PwnPal.git
+cd PwnPal
+pip install -e .
+pwnpal analyze 'RkxBR3tkZW1vfQ==' --challenge Demo --points 100
+```
+
+No install? Zero runtime dependencies — run it straight from source:
+
+```bash
+PYTHONPATH=src python3 -m ctf_assistant.cli analyze challenge.zip --out report.md
+```
+
+## What it does
+
+| Category | Coverage |
+|---|---|
+| 🔐 Crypto / encoding | Bounded decoder chaining (depth ≤4): base64/32/58/85, hex, URL, ROT13, reverse, single-byte XOR — flag checked after **every** step, full chain recorded. Hash ID, index of coincidence, RSA small-e + Wiener checks, optional RsaCtfTool detection |
+| 🔎 Forensics / stego | Magic bytes, entropy, SHA256, strings, embedded signatures, PNG text chunks, ZIP listing, PCAP summary. Safe ZIP extraction (zip-slip / symlink / size guards). Adapters for exiftool, binwalk, steghide — allowlisted, no shell, timeouts, version detection, golden-output parsers |
+| 🌐 Web | Offline source/header audit: HTML comments, JS endpoints, forms, SQL/SSTI/IDOR hypotheses, secret signals, JWT decode-only (never forged), cookie flags. `pwnpal probe` = GET-only through your VeToD scope proxy, exact host allowlist, rate-limited |
+| ♟️ RE / Pwn | Pure-Python ELF/PE static triage: arch, PIE/NX/RELRO/ASLR/CFG, sections, strings, suspicious APIs, canary check, pwntools scaffold generator. **Binaries are never executed** |
+| 🧭 Intel | OSINT public-artifact extraction + checklist (no facial recognition, no doxxing), Solidity patterns (reentrancy, `tx.origin`, delegatecall…), AI/ML signals (pickle = code exec, never loaded), hardware/IoT hints (UART/SPI/I2C/JTAG) |
+| 🏁 Competition | CTFd pull (`/api/v1/challenges`), team board with owner/status/timer/handoff, autonomous / assisted / learning modes, plugin SDK with entry-point discovery |
+
+## Commands
+
+```bash
+pwnpal analyze <text|file|zip> --challenge Name --points 100   # investigate
+pwnpal analyze challenge.zip --extract-dir ./work --out report.md
+pwnpal tools                    # detect exiftool / binwalk / steghide
+pwnpal wordlist                 # $CTF_WORDLIST → rockyou.txt → built-in
+pwnpal learn crypto             # category playbook
+pwnpal board add|update|list|handoff|timer
+pwnpal scaffold-plugin myplugin
+pwnpal probe https://challenge.example --scope-host challenge.example
+CTFD_TOKEN=... pwnpal ctfd-pull https://ctf.example
+pwnpal verify-evidence <challenge> <genesis-hash>
+```
+
+Display flags work before or after the subcommand. On a real terminal you
+get the mascot banner, cards, classification bars, and confidence badges;
+pipes/CI stay plain automatically. `--plain` = classic Markdown report,
+`--json` = pure machine-readable JSON, `--no-color` / `NO_COLOR=1` kill
+ANSI, `--color always` forces the pretty UI for screenshots.
+
+## Evidence you can trust
+
+- **Per-challenge hash-chain** in SQLite (genesis = input SHA256) —
+  tamper-evident write-ups, verifiable with `verify-evidence`.
+- **Confidence labels everywhere** — a decoded flag is `LIKELY`, a decoy
+  is `GUESS`, only a checker makes it `CONFIRMED`.
+- **CTFd submit is guarded**: requires `--i-verified`, typing `SUBMIT`,
+  and a 30s cooldown. Autonomous mode cannot submit. Token comes from
+  the `CTFD_TOKEN` environment variable only — never stored or logged.
+
+## Safety & ethics
+
+Use PwnPal only on challenges and systems you're authorized to test.
+
+- Untrusted executables are **never auto-run**; RE/pwn is static triage.
+- External tools run from an allowlist with fixed argv (no shell),
+  timeouts, and output caps.
+- Web probing is GET-only, rate-limited, and only through your
+  [VeToD](https://github.com/rithinkrishnakv/vetod) scope proxy.
+  Honest caveat: VeToD enforces domain scope (exact/wildcard,
+  fail-closed), per-target rate limits, and evidence logging — it has
+  **no** method/path/IP/port allowlists, and PwnPal builds no second proxy.
+- OSINT is public-source only: no facial recognition, no doxxing.
+
+## Tests
+
+```bash
+pip install -e ".[dev]"
+python -m pytest -q        # 34 passed
+ruff check src tests       # clean
+mypy src                   # strict, clean
+```
+
+Verified live on Kali Linux against all supported challenge types
+(crypto, forensics, web, RE, blockchain, OSINT, AI/ML, hardware) —
+see [KALI_TEST_WRITEUP.md](KALI_TEST_WRITEUP.md).
+
+## Roadmap
+
+| Version | Scope | Status |
+|---|---|---|
+| V1 | Crypto/forensics MVP, CTFd, evidence chain | ✅ Done |
+| V2 | Web audit + VeToD probes | ✅ Done |
+| V3 | RE/Pwn static triage | ✅ Done |
+| V4 | OSINT / blockchain / AI-ML / hardware hints | ✅ Done |
+| V5 | Modes, team board, plugin SDK, mascot CLI | ✅ Done |
+| V6 | Optional free/local AI provider — fully usable without | 🔭 Future |
+
+## Limitations (honest)
+
+Web/RE/OSINT/blockchain/AI/hardware coverage is **hypothesis-level**:
+evidence for a human to validate, not automated exploitation. No binary
+execution or crash triage, no active web exploitation beyond rate-limited
+GET probes via VeToD, XOR is single-byte, Vigenère is hint-only, the
+steghide adapter reads info but doesn't crack, and address checks are
+format-only. PwnPal makes you faster and keeps your evidence honest —
+it doesn't pretend a guess is a solve.
+
+## License
+
+[MIT](LICENSE) © Rithin Krishna K V
