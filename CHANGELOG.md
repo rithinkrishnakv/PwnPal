@@ -1,5 +1,56 @@
 # Changelog
 
+## 7.0.0 — generalisation & coverage release (16 Dec 2026)
+Blind set #4 was deliberately variant-heavy and scored 1/8
+flag-bearing at V6.3 with 0 LIKELY false positives: precision held,
+recall broke on surface relabelling and container nesting. V7 closes
+those as classes, not instances:
+- **Generic recursive container unwrapping** (`intake.unwrap_containers`):
+  zip/tar/tar.gz/gzip/zlib/bz2/xz/lzma nested in any order, appended
+  archives carved at offset, every member re-fed through the same
+  classify/plugin pipeline as the root artifact (engine), and container
+  nodes unwrapped inside the decoder chain (base64-of-tar.gz works).
+  Bounded by depth (6), member count (200), per-member (20MB) and
+  total (64MB) caps plus a 100x expansion-ratio bomb guard;
+  traversal/absolute/symlink/hardlink/device entries refused; identical
+  member bytes returned once. Nothing touches disk.
+- **Fuzzy RSA parsing**: keys scored by tokens (modulus/mod/n,
+  exponent/exp/e, ciphertext/cipher/enc/c) and disambiguated by value
+  shape (n largest and >=64 bits on the fuzzy path, e small/odd, c
+  large and below n), exponent/ciphertext paired by suffix
+  (a/b, 1/2, first/second) or order. No synonym enumeration to fall
+  behind the next author's naming convention; `mode`/`expected`/
+  `encoding` do not score. Common-modulus/small-e/Wiener unchanged,
+  still verified by re-encryption.
+- **Morse trigger robustness**: unicode dots/dashes, / | multi-space
+  word separators, runs embedded in prose, and wrap instructions in
+  any wording ("joined by underscores, lowercase, as FLAG{...}") —
+  assembled flag stays constructed GUESS, and wrap construction never
+  fires on ROT13/reverse-transformed instruction text.
+- **ROT47, affine, Brainfuck**: ROT47 gated on hint/flag-literal;
+  affine 12x26 brute force on flag-shaped tokens (template tokens
+  refused — brute force over FLAG{lat,lon} manufactured known-prefix
+  false flags; affine/ROT47 ciphertext twins pruned centrally);
+  Brainfuck bounded interpreter (1M steps, 10k output, tape bounds,
+  no input).
+- **XXE hypothesis** in web audit (LIBXML_NOENT/DTDLOAD,
+  simplexml_load_* without NONET, XMLReader substitution, lxml
+  resolve_entities, DocumentBuilderFactory without
+  disallow-doctype, external ENTITY); safe configs noted, not flagged.
+- **OSINT handle noise**: @ glued inside encoded tokens (ROT47
+  ciphertext) is no longer a handle; real handles need a word boundary.
+- **Blind set #4 re-run**: 6/8 flag-bearing solved at LIKELY, 2 exact
+  at GUESS (constructed DMS/Morse, by design), 4/4 partial-ceiling,
+  **0 false positives, 0 wrong LIKELY** (was 1/8, 3/4, 1 FP).
+  Blind #3 regression unchanged: 8/9 LIKELY + Morse exact GUESS,
+  3/3 ceiling, 0 FP. Re-runs are regression evidence on
+  tuned-against sets, not fresh blind scores.
+- **Tests 156 -> 178**, incl. direct unit tests for `parse_rsa`,
+  intake unwrapping (nesting order, stream formats, carving,
+  traversal/symlink/hardlink refusal, bomb/depth/count caps) and
+  forensics helpers — the thin modules the coverage audit flagged.
+  Ruff + mypy strict clean; VeToD proxy suite passes unchanged.
+
 ## 6.3.0 — architectural confidence + blind-#3 families (16 Dec 2026)
 - **Central flag-engine scoring.** Every candidate declares provenance
   (`literal` / `constructed` / `weak-solve` on `FlagCandidate.origin`)

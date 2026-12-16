@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+import math
 import re
 from collections.abc import Iterable
 
@@ -214,8 +215,9 @@ def _is_false_variant(flag: FlagCandidate, cleaner: FlagCandidate,
                or flag_body[::-1] == cleaner_body)
     if is_twin and flag_tier < cleaner_tier:
         return True
-    # Caesar twin: ciphertext flag-shape (MSHN{...}) whose shift is the
-    # cleaner known-prefix flag. Prune the ciphertext, keep the solve.
+    # Caesar/affine/ROT47 twin: ciphertext flag-shape (MSHN{...}) whose
+    # decode is the cleaner known-prefix flag. Prune the ciphertext,
+    # keep the solve — whichever decoder family produced it.
     if flag_tier < cleaner_tier and len(flag.value) == len(cleaner.value):
         def shifted(value: str, shift: int) -> str:
             return "".join(
@@ -224,6 +226,21 @@ def _is_false_variant(flag: FlagCandidate, cleaner: FlagCandidate,
                 for c in value)
         if any(shifted(flag.value, shift) == cleaner.value
                for shift in range(1, 26)):
+            return True
+        def affine(value: str, a: int, b: int) -> str:
+            a_inv = pow(a, -1, 26)
+            return "".join(
+                chr(a_inv * (ord(c) - (65 if c.isupper() else 97) - b) % 26
+                    + (65 if c.isupper() else 97)) if c.isalpha() else c
+                for c in value)
+        if any(affine(flag.value, a, b) == cleaner.value
+               for a in range(1, 26) if math.gcd(a, 26) == 1
+               for b in range(26)):
+            return True
+        rot47 = "".join(
+            chr(33 + (ord(c) - 33 + 47) % 94) if 33 <= ord(c) <= 126 else c
+            for c in flag.value)
+        if rot47 == cleaner.value:
             return True
     variant_steps = [s for s in flag.chain if s in _VARIANT_STEPS]
     if not variant_steps:
@@ -289,9 +306,19 @@ def dedupe_candidates(
                 chr((ord(c) - (65 if c.isupper() else 97) - shift) % 26
                     + (65 if c.isupper() else 97)) if c.isalpha() else c
                 for c in value)
-        return any(is_template_flag(shifted(flag.value, shift))
-                   or is_code_syntax(shifted(flag.value, shift))
-                   for shift in range(26))
+        if any(is_template_flag(shifted(flag.value, shift))
+               or is_code_syntax(shifted(flag.value, shift))
+               for shift in range(26)):
+            return True
+        # Affine of a template is still a placeholder.
+        def affine(value: str, a: int, b: int) -> str:
+            return "".join(
+                chr(a * (ord(c) - (65 if c.isupper() else 97)) % 26
+                    + b + (65 if c.isupper() else 97)) if c.isalpha() else c
+                for c in value)
+        return any(is_template_flag(affine(flag.value, a, b))
+                   for a in range(1, 26) if math.gcd(a, 26) == 1
+                   for b in range(26))
 
     return [flag for flag in kept
             if not template_twin(flag)

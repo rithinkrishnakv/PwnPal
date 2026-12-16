@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
 from .flags import dedupe_candidates, find_flags, is_template_flag, make_flag, rescore
+from .intake import unwrap_containers
 from .models import FlagCandidate
 from .wordlist import iter_words
 
@@ -442,35 +443,92 @@ _MORSE = {
     "---..": "8", "----.": "9", ".-.-.-": ".", "--..--": ",", "..--..": "?",
     "-.-.--": "!", "-....-": "-", "..--.-": "_", "-..-.": "/",
 }
-_MORSE_RUN = re.compile(r"(?:[.-]{1,7}(?:\s+|$)|/\s*){5,}")
+_MORSE_TOKEN = re.compile(r"[.-]{1,7}$")
+
+
+def _morse_words(line: str) -> list[str] | None:
+    """Parse one line as Morse: letters by single space, words by
+    / | or 2+ spaces. None unless >=5 valid tokens and nothing else."""
+    normalized = (line.replace("•", ".").replace("·", ".")
+                  .replace("−", "-").replace("–", "-").replace("—", "-")
+                  .strip())
+    if not normalized or not re.fullmatch(r"[.\- /|]+", normalized):
+        return None
+    chunks = re.split(r"\s*/\s*|\s*\|\s*|\s{2,}", normalized)
+    words: list[str] = []
+    total = 0
+    for chunk in chunks:
+        tokens = chunk.split()
+        if not tokens:
+            continue
+        if not all(_MORSE_TOKEN.match(t) and t in _MORSE for t in tokens):
+            return None
+        total += len(tokens)
+        words.append("".join(_MORSE[t] for t in tokens))
+    return words if total >= 5 and words else None
 
 
 def morse_decode(text: str) -> list[str]:
-    """Decode Morse token runs (words split by /) found in text.
+    """Decode Morse lines/runs found in text, words space-separated.
 
-    Requires a run of >=5 valid dot/dash tokens so prose dashes and
-    bullet lists do not trigger it. Returns decoded strings, words
-    space-separated.
+    Trigger-robust (V7): unicode dots/dashes, / | or multi-space word
+    separators, and runs embedded in prose lines. Requires >=5 valid
+    dot/dash tokens and nothing else on the run, so prose dashes and
+    bullet lists do not trigger it.
     """
     out: list[str] = []
-    for match in _MORSE_RUN.finditer(text):
-        tokens = match.group(0).split()
-        if len(tokens) < 5 or not all(t == "/" or t in _MORSE for t in tokens):
-            continue
-        words: list[str] = []
-        current = ""
-        for token in tokens:
-            if token == "/":
-                if current:
-                    words.append(current)
-                    current = ""
-            else:
-                current += _MORSE[token]
-        if current:
-            words.append(current)
+    for line in text.splitlines():
+        words = _morse_words(line)
         if words:
             out.append(" ".join(words))
+            continue
+        # Run embedded in a prose line: longest dot/dash/space span.
+        for match in re.finditer(r"(?:[.-]{1,7}[ ]+){4,}[.-]{1,7}", line):
+            words = _morse_words(match.group(0))
+            if words:
+                out.append(" ".join(words))
     return out
+
+
+def morse_wrap_value(text: str, decoded: str) -> str | None:
+    """Assemble the flag a wrap instruction describes, or None.
+
+    Handles any template wording: FLAG{...}, FLAG{WORD1WORD2},
+    "joined by underscores, lowercase, as FLAG{...}", hyphens, upper.
+    The result is constructed provenance — caller must score it GUESS.
+    """
+    words = decoded.split()
+    if not words:
+        return None
+    prefix = None
+    body_words = words
+    if words[0].lower() in ("flag", "ctf", "oxcode", "picoctf", "htb", "thm"):
+        prefix, body_words = words[0].upper(), words[1:]
+    template = re.search(r"([A-Za-z][A-Za-z0-9_]*)\{([^{}]*)\}", text)
+    if template and (is_template_flag(template.group(0))
+                     or template.group(2).strip(". ") == ""):
+        prefix = prefix or template.group(1)
+    if not prefix:
+        m = re.search(r"wrap[^.\n]*?\b(FLAG|CTF|OXCODE)\b", text, re.IGNORECASE)
+        if m:
+            prefix = m.group(1).upper()
+    if not prefix or not body_words:
+        return None
+    lower = text.lower()
+    if "underscore" in lower:
+        sep = "_"
+    elif "hyphen" in lower or "joined by -" in lower:
+        sep = "-"
+    elif "joined" in lower or "no spaces" in lower or "without spaces" in lower:
+        sep = ""
+    else:
+        sep = "_" if len(body_words) > 1 else ""
+    body = sep.join(body_words)
+    if "lowercase" in lower or "lower case" in lower:
+        body = body.lower()
+    elif "uppercase" in lower or "upper case" in lower:
+        body = body.upper()
+    return f"{prefix}{{{body}}}"
 
 
 def _caesar_apply(text: str, shift: int) -> str:
@@ -611,6 +669,138 @@ def txt_reassembly(data: bytes) -> list[bytes]:
     return out
 
 
+
+def rot47_text(text: str) -> str:
+    """ROT47: printable ASCII 33-126 rotated by 47 (self-inverse)."""
+    return "".join(
+        chr(33 + (ord(c) - 33 + 47) % 94) if 33 <= ord(c) <= 126 else c
+        for c in text)
+
+
+_AFFINE_A = [a for a in range(1, 26) if math.gcd(a, 26) == 1]
+
+
+def affine_candidates(text: str) -> list[tuple[int, int, str, bool]]:
+    """Brute-force affine a (coprime) x b over a flag-shaped token/text.
+
+    Returns [(a, b, plaintext, weak)] best-first, at most one. Only
+    emitted when the best decode reveals a flag literal or clearly
+    beats the ciphertext as English; thin margin over runner-up is
+    weak (GUESS via central scoring), mirroring Caesar.
+    """
+    segment = text.strip()
+    token = re.search(r"[A-Za-z]{2,30}\{[^\s{}]{3,200}\}", text)
+    if token:
+        # A format template (FLAG{lat,lon}) is not ciphertext; affine
+        # brute force over it manufactures known-prefix false flags.
+        if is_template_flag(token.group(0)):
+            return []
+        segment = token.group(0)
+    if sum(c.isalpha() for c in segment) < 8:
+        return []
+
+    def apply(a: int, b: int) -> str:
+        a_inv = pow(a, -1, 26)
+        out = []
+        for ch in segment:
+            if ch.isalpha():
+                base = 65 if ch.isupper() else 97
+                out.append(chr(a_inv * (ord(ch) - base - b) % 26 + base))
+            else:
+                out.append(ch)
+        return "".join(out)
+
+    def likely_flag(plain: str) -> bool:
+        return any(f.confidence.value == "LIKELY" for f in find_flags(plain))
+
+    scored = []
+    for a in _AFFINE_A:
+        for b in range(26):
+            if a == 1 and b == 0:
+                continue
+            plain = apply(a, b)
+            score = _plain_score(plain) + (10.0 if likely_flag(plain) else 0.0)
+            scored.append((score, a, b, plain))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    best_score, a, b, plain = scored[0]
+    if not likely_flag(plain) and best_score <= _plain_score(segment) + 2.0:
+        return []
+    weak = best_score - scored[1][0] < 2.0 and not likely_flag(plain)
+    return [(a, b, plain, weak)]
+
+
+_BF_CHARS = set("><+-.,[]")
+
+
+def brainfuck_extract(text: str) -> str | None:
+    """Longest Brainfuck-shaped run: >=20 ops, >90% BF chars on its line,
+    balanced brackets, at least one output op."""
+    best: str | None = None
+    for line in text.splitlines():
+        stripped = line.strip()
+        ops = "".join(c for c in stripped if c in _BF_CHARS)
+        if len(ops) < 20 or "." not in ops:
+            continue
+        if len(ops) / max(len(stripped), 1) < 0.9:
+            continue
+        depth = 0
+        balanced = True
+        for c in ops:
+            depth += (c == "[") - (c == "]")
+            if depth < 0:
+                balanced = False
+                break
+        if balanced and depth == 0 and (best is None or len(ops) > len(best)):
+            best = ops
+    return best
+
+
+def brainfuck_run(program: str, max_steps: int = 1_000_000,
+                  max_output: int = 10_000, tape_size: int = 30_000) -> bytes | None:
+    """Bounded Brainfuck interpreter: step/output/tape caps, no input
+    (`,` reads EOF=0), pointer out of bounds aborts. Never unbounded."""
+    jumps: dict[int, int] = {}
+    stack: list[int] = []
+    for i, c in enumerate(program):
+        if c == "[":
+            stack.append(i)
+        elif c == "]":
+            if not stack:
+                return None
+            j = stack.pop()
+            jumps[i], jumps[j] = j, i
+    if stack:
+        return None
+    tape = bytearray(tape_size)
+    ptr = ip = steps = 0
+    out = bytearray()
+    while ip < len(program):
+        steps += 1
+        if steps > max_steps or len(out) > max_output:
+            return None
+        c = program[ip]
+        if c == ">":
+            ptr += 1
+            if ptr >= tape_size:
+                return None
+        elif c == "<":
+            ptr -= 1
+            if ptr < 0:
+                return None
+        elif c == "+":
+            tape[ptr] = (tape[ptr] + 1) % 256
+        elif c == "-":
+            tape[ptr] = (tape[ptr] - 1) % 256
+        elif c == ".":
+            out.append(tape[ptr])
+        elif c == ",":
+            tape[ptr] = 0
+        elif (c == "[" and tape[ptr] == 0) or (c == "]" and tape[ptr] != 0):
+            ip = jumps[ip]
+        ip += 1
+    return bytes(out) or None
+
+
 PRIMITIVES = {
     "base64": _b64,
     "base32": _b32,
@@ -732,6 +922,12 @@ def decoder_chain(
                 if out and len(out) <= MAX_BYTES and hash(out) not in seen:
                     seen.add(hash(out))
                     queue.append(DecodeNode(out, (name,)))
+            unwrapped, _notes = unwrap_containers(node.data, max_depth=4)
+            for member in unwrapped[:50]:
+                if member.data and len(member.data) <= MAX_BYTES \
+                        and hash(member.data) not in seen:
+                    seen.add(hash(member.data))
+                    queue.append(DecodeNode(member.data, member.chain))
             continue
         for name, fn in PRIMITIVES.items():
             if node.chain and node.chain[-1] == name and name in {"rot13", "reverse"}:
@@ -743,24 +939,21 @@ def decoder_chain(
                 prim_out = None
             if prim_out:
                 candidates.append((name, prim_out))
+        has_known = any(f.confidence.value == "LIKELY"
+                        for f in find_flags(text, (), known_prefixes))
         if printable_ratio(node.data) > 0.9:
             for decoded_morse in morse_decode(text):
                 candidates.append(("morse", decoded_morse.encode()))
-                # Wrap instruction ("Wrap the decoded words as
-                # FLAG{WORD1WORD2}") or decoded "FLAG <words>": the
-                # assembled flag is constructed, never LIKELY.
-                words = decoded_morse.split()
-                wrap = re.search(r"([A-Za-z][A-Za-z0-9_]*)\{[A-Za-z0-9_]*\}",
-                                 text)
-                prefix = None
-                body_words = words
-                if words and words[0].lower() in (
-                        "flag", "ctf", "oxcode", "picoctf", "htb", "thm"):
-                    prefix, body_words = words[0].upper(), words[1:]
-                elif wrap and is_template_flag(wrap.group(0)):
-                    prefix = wrap.group(1)
-                if prefix and body_words:
-                    value = f"{prefix}{{{''.join(body_words)}}}"
+                # Wrap instruction in any wording ("joined by
+                # underscores, lowercase, as FLAG{...}"): the assembled
+                # flag is constructed, never LIKELY (central scoring).
+                # Wrap construction only on untransformed instruction
+                # text: a ROT13/reverse child manufactures a twin flag
+                # with mangled case/separator instructions.
+                value = None if any(step in ("rot13", "reverse")
+                                    for step in node.chain) else \
+                    morse_wrap_value(text, decoded_morse)
+                if value:
                     candidate = make_flag(
                         value, (*node.chain, "morse-wrap"),
                         origin="constructed", known_prefixes=known_prefixes,
@@ -771,6 +964,31 @@ def decoder_chain(
                         flags_by_value[candidate.value] = candidate
             for decoded_chr in chr_list_decode(text):
                 candidates.append(("chr-list", decoded_chr))
+            # ROT47: gated on hint or a flag literal appearing after
+            # rotation, so ordinary prose is not churned through it.
+            if not any(step.startswith("rot47") for step in node.chain):
+                rotated = rot47_text(text)
+                if ("rot47" in text.lower() or "rot-47" in text.lower()
+                        or any(f.confidence.value == "LIKELY"
+                               for f in find_flags(rotated))):
+                    candidates.append(("rot47", rotated.encode()))
+            # Affine: flag-shaped token or explicit hint only.
+            if (not has_known
+                    and not any(step.startswith(("affine", "rot13", "reverse",
+                                                 "caesar", "vigenere"))
+                                for step in node.chain)
+                    and ("affine" in text.lower()
+                         or re.search(r"[A-Za-z]{2,30}\{[^\s{}]{3,200}\}", text))):
+                for a_val, b_val, plain, weak in affine_candidates(text):
+                    step = f"affine:a={a_val},b={b_val}" + ("~weak" if weak else "")
+                    candidates.append((step, plain.encode()))
+            # Brainfuck: bounded interpreter, output is an exact literal.
+            program = brainfuck_extract(text)
+            if program and not any(step.startswith("brainfuck")
+                                   for step in node.chain):
+                output = brainfuck_run(program)
+                if output:
+                    candidates.append(("brainfuck", output))
         node_flags = find_flags(text, (), known_prefixes)
         has_known = any(f.confidence.value == "LIKELY" for f in node_flags)
         # Caesar brute-force over prose: monoalphabetic IC, a flag-shaped
@@ -833,11 +1051,32 @@ def decoder_chain(
                 if plain.encode() != node.data:
                     step = f"vigenere:{vkey}" + ("~weak" if weak else "")
                     candidates.append((step, plain.encode()))
+        # Container nodes (base64-of-tar.gz and friends) unwrap through
+        # the same generic recursive mechanism as intake; members are
+        # decode nodes with their full container chain appended.
+        container_members: list[tuple[tuple[str, ...], bytes]] = []
+        if node.data[:4] in (b"PK\x03\x04", b"\x1f\x8b\x08\x00") or \
+                node.data.startswith((b"PK\x03\x04", b"\x1f\x8b", b"BZh",
+                                      b"\xfd7zXZ\x00")) or \
+                (len(node.data) > 262 and node.data[257:262] == b"ustar"):
+            unwrapped, _notes = unwrap_containers(node.data, max_depth=4)
+            container_members = [(m.chain, m.data) for m in unwrapped[:50]]
+        for member_chain, out in container_members:
+            if not out or len(out) > MAX_BYTES or out == node.data:
+                continue
+            marker = hash(out)
+            if marker in seen:
+                continue
+            seen.add(marker)
+            queue.append(DecodeNode(out, (*node.chain, *member_chain)))
         for name, out in candidates:
             if not out or len(out) > MAX_BYTES or out == node.data:
                 continue
             if (printable_ratio(out) < 0.85
                     and not find_flags(out.decode(errors="ignore"))
+                    and not out.startswith((b"PK\x03\x04", b"\x1f\x8b",
+                                            b"BZh", b"\xfd7zXZ\x00"))
+                    and not (len(out) > 262 and out[257:262] == b"ustar")
                     and not any(printable_ratio(x) > 0.95
                                 for _k, x, _s in xor_candidates(out))):
                 continue

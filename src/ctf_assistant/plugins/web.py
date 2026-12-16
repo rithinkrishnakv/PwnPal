@@ -117,8 +117,59 @@ def _php_sqli_notes(text: str) -> list[str]:
     return notes
 
 
+
+def _xxe_notes(text: str) -> list[str]:
+    """XXE hypothesis: XML parsers with entity expansion enabled.
+
+    PHP DOMDocument loadXML with LIBXML_NOENT/DTDLOAD, simplexml_load_*,
+    XMLReader entity substitution, Python lxml resolve_entities, Java
+    DocumentBuilderFactory without disallow-doctype. Explicitly safe
+    configurations (LIBXML_NONET, resolve_entities=False,
+    disallow-doctype-decl) are noted as safe, not flagged.
+    """
+    notes: list[str] = []
+    lower = text.lower()
+    if not any(k in lower for k in ("loadxml", "loadhtml", "simplexml",
+                                    "xmlreader", "domdocument", "lxml",
+                                    "etree", "documentbuilder", "<!entity",
+                                    "xml_parse", "xmlparser")):
+        return notes
+    dangerous = []
+    if re.search(r"LIBXML_NOENT|LIBXML_DTDLOAD|LIBXML_DTDVALID", text):
+        dangerous.append("LIBXML_NOENT/DTDLOAD entity expansion")
+    if re.search(r"simplexml_load_(?:string|file)\s*\(", text) and \
+            "LIBXML_NONET" not in text:
+        dangerous.append("simplexml_load_* without LIBXML_NONET")
+    if re.search(r"XMLReader|setParserProperty|SUBST_ENTITIES|"
+                 r"expandEntityReferences\s*\(\s*true", text):
+        dangerous.append("XMLReader entity substitution")
+    if re.search(r"resolve_entities\s*=\s*True", text):
+        dangerous.append("lxml resolve_entities=True")
+    if re.search(r"DocumentBuilderFactory", text) and \
+            "disallow-doctype-decl" not in lower:
+        dangerous.append("DocumentBuilderFactory without disallow-doctype-decl")
+    if re.search(r"<!ENTITY\s+\w+\s+SYSTEM", text, re.IGNORECASE):
+        dangerous.append("external ENTITY declaration in input")
+    safe = ("LIBXML_NONET" in text
+            or re.search(r"resolve_entities\s*=\s*False", text)
+            or "disallow-doctype-decl" in lower)
+    if dangerous:
+        notes.append(
+            "XXE hypothesis: " + "; ".join(dangerous)
+            + " -> external entity expansion may read local files / SSRF; "
+              "confirm with a harmless local entity marker, CTF target only")
+    elif safe:
+        notes.append("XML parser present with entity expansion disabled "
+                     "(NONET/resolve_entities=False/disallow-doctype) "
+                     "-> XXE less likely")
+    else:
+        notes.append("XML parser present -> check entity expansion settings "
+                     "(XXE hypothesis if external entities resolve)")
+    return notes
+
+
 def audit_source(text: str) -> list[str]:
-    notes: list[str] = _php_sqli_notes(text)
+    notes: list[str] = _php_sqli_notes(text) + _xxe_notes(text)
     for pattern, label, hint in SOURCE_PATTERNS:
         for match in re.finditer(pattern, text, re.IGNORECASE | re.DOTALL):
             snippet = match.group(0).strip().replace("\n", " ")[:160]
@@ -203,7 +254,9 @@ class WebPlugin(BasePlugin):
                                         "fetch(", "set-cookie", "eyj", "def app",
                                         "express()", "flask", "django", "laravel",
                                         "<?php", "<?=", "$_get", "$_post",
-                                        "$_request", "mysqli", "wordpress"))
+                                        "$_request", "mysqli", "wordpress",
+                                        "loadxml", "simplexml", "domdocument",
+                                        "xmlreader", "lxml", "<!entity"))
 
     def hypotheses(self, artifact: Artifact) -> list[Hypothesis]:
         self._artifact = artifact

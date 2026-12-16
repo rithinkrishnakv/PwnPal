@@ -12,10 +12,10 @@ checks across crypto, forensics, web, RE/pwn, and intel, and reports
 findings with honest confidence labels.
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-156%20passed-brightgreen)](#tests)
+[![Tests](https://img.shields.io/badge/tests-178%20passed-brightgreen)](#tests)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-zero-success)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.3.0-purple)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-7.0.0-purple)](CHANGELOG.md)
 
 </div>
 
@@ -44,9 +44,9 @@ PYTHONPATH=src python3 -m ctf_assistant.cli analyze challenge.zip --out report.m
 
 | Category | Coverage |
 |---|---|
-| 🔐 Crypto / encoding | Bounded decoder chaining (depth ≤4): base64/32/58/85, hex, URL, ROT13, reverse, single + repeating-key XOR, bounded Vigenère solve — flag checked after **every** step, full chain recorded, encoded tokens extracted from prose. Hash ID + wordlist cracking (md5/sha1/sha256, bounded), index of coincidence, RSA small-e + Wiener + common-modulus (Bézout, verified by re-encryption), AES-ECB repeated-block detector, optional RsaCtfTool detection. Thin-margin solver keys downgrade flags to GUESS — LIKELY stays honest. Morse, Caesar brute-force, chr() lists, zlib/git objects, split DNS TXT reassembly |
-| 🔎 Forensics / stego | Magic bytes, entropy, SHA256, strings, embedded signatures, PNG text chunks, ZIP listing, appended ZIP/gzip carving (in-memory, traversal/symlink-safe), PCAP summary. Safe ZIP extraction (zip-slip / symlink / size guards). Adapters for exiftool, binwalk, steghide — allowlisted, no shell, timeouts, version detection, golden-output parsers |
-| 🌐 Web | Offline source/header audit: HTML comments, JS endpoints, forms, SQL/SSTI/IDOR hypotheses incl. PHP superglobal→SQL taint, secret signals, JWT decode-only (never forged), cookie flags. `pwnpal probe` = GET-only through your VeToD scope proxy, exact host allowlist, rate-limited |
+| 🔐 Crypto / encoding | Bounded decoder chaining (depth ≤4): base64/32/58/85, hex, URL, ROT13, reverse, single + repeating-key XOR, bounded Vigenère solve — flag checked after **every** step, full chain recorded, encoded tokens extracted from prose. Hash ID + wordlist cracking (md5/sha1/sha256, bounded), index of coincidence, RSA small-e + Wiener + common-modulus (Bézout, verified by re-encryption), AES-ECB repeated-block detector, optional RsaCtfTool detection. Thin-margin solver keys downgrade flags to GUESS — LIKELY stays honest. Morse (wrap-robust), Caesar/affine brute-force, ROT47, Brainfuck (bounded interpreter), chr() lists, zlib/git objects, split DNS TXT reassembly. RSA parameters parsed fuzzily — any labelling (`modulus_n`/`exponent_a`/…) scored by key tokens + value shape, not a synonym list |
+| 🔎 Forensics / stego | Magic bytes, entropy, SHA256, strings, embedded signatures, PNG text chunks, ZIP listing, PCAP summary. **Generic recursive container unwrapping**: zip/tar/tar.gz/gzip/zlib/bz2/xz nested in any order (appended archives carved too), every member re-fed through the full classify/plugin pipeline — bounded by depth/count/size/expansion-ratio, traversal/symlink/hardlink-safe, in-memory. Safe ZIP extraction (zip-slip / symlink / size guards). Adapters for exiftool, binwalk, steghide — allowlisted, no shell, timeouts, version detection, golden-output parsers |
+| 🌐 Web | Offline source/header audit: HTML comments, JS endpoints, forms, SQL/SSTI/IDOR/XXE hypotheses incl. PHP superglobal→SQL taint and XML entity-expansion configs, secret signals, JWT decode-only (never forged), cookie flags. `pwnpal probe` = GET-only through your VeToD scope proxy, exact host allowlist, rate-limited |
 | ♟️ RE / Pwn | Pure-Python ELF/PE static triage: arch, PIE/NX/RELRO/ASLR/CFG, sections, strings, suspicious APIs, canary check, pwntools scaffold generator. **Binaries are never executed** |
 | 🧭 Intel | OSINT public-artifact extraction (incl. DMS coordinates → decimal) + checklist (no facial recognition, no doxxing), Solidity patterns (reentrancy, `tx.origin`, delegatecall…), AI/ML signals (pickle = code exec, never loaded), hardware/IoT hints (UART/SPI/I2C/JTAG) |
 | 🏁 Competition | CTFd pull (`/api/v1/challenges`), team board with owner/status/timer/handoff, autonomous / assisted / learning modes, plugin SDK with entry-point discovery |
@@ -112,7 +112,7 @@ Use PwnPal only on challenges and systems you're authorized to test.
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q        # 156 passed
+python -m pytest -q        # 178 passed
 ruff check src tests       # clean
 mypy src                   # strict, clean
 ```
@@ -137,6 +137,15 @@ set re-runs at **8/9 solved at LIKELY plus the Morse flag recovered
 exactly at GUESS (wrap-constructed, by design), 3/3 partial-ceiling,
 zero false positives** — regression evidence on a tuned-against set,
 not a fresh blind score; see [BLIND_TEST_3.md](BLIND_TEST_3.md).
+A fourth, deliberately variant-heavy set (relabelled RSA JSON, Morse
+wrap wording, nested tar.gz, Brainfuck/ROT47/affine/XXE families)
+scored **1/8 flag-bearing solved, 3/4 partial-ceiling, 0 LIKELY false
+positives** at V6.3 — precision held, recall broke on surface
+variation. V7 (generalisation: recursive container unwrapping, fuzzy
+RSA parsing, decoder families, XXE) re-runs it at **6/8 solved at
+LIKELY plus 2 exact at GUESS (constructed DMS/Morse, by design),
+4/4 partial-ceiling, zero false positives** — regression evidence on
+the tuned-against set; see [BLIND_TEST_4.md](BLIND_TEST_4.md).
 
 ## Roadmap
 
@@ -151,7 +160,8 @@ not a fresh blind score; see [BLIND_TEST_3.md](BLIND_TEST_3.md).
 | V6.1 | Confidence honesty (thin-margin GUESS), prose gating, RSA common-modulus, ECB detector, PHP SQLi, DMS coords | ✅ Done |
 | V6.2 | VeToD proxy security: guarded redirects, internal-host parsing, rebinding/no_proxy tests; blind set #3 | ✅ Done |
 | V6.3 | Architectural confidence: central provenance scoring (constructed/weak never LIKELY, templates suppressed); Morse/Caesar/chr-list/zlib-git/TXT-reassembly decoders, Wiener decrypt | ✅ Done |
-| V7 | Optional free/local AI provider — fully usable without | 🔭 Future |
+| V7 | Generalisation & coverage: recursive container unwrapping, fuzzy RSA parsing, Morse/ROT47/affine/Brainfuck, XXE, OSINT-noise fix | ✅ Done |
+| V8 | Optional free/local AI provider — fully usable without | 🔭 Future |
 
 ## Limitations (honest)
 

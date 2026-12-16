@@ -6,8 +6,8 @@ from pathlib import Path
 
 from .evidence import EvidenceStore
 from .flags import dedupe_candidates, find_flags
-from .intake import entropy, identify
-from .models import Artifact, Finding
+from .intake import entropy, identify, unwrap_containers
+from .models import Artifact, Confidence, Finding
 from .sdk import assisted_next_steps, discover_plugins, learning_note
 
 MODES = ("autonomous", "assisted", "learning")
@@ -114,11 +114,50 @@ def analyze(artifact: Artifact, challenge: str = "challenge", points: int | None
         raise ValueError(f"mode must be one of {MODES}")
     plugins = discover_plugins(known_prefixes)
     findings: list[Finding] = []
-    for plugin in plugins:
-        if not plugin.detect(artifact):
-            continue
-        for hypothesis in plugin.hypotheses(artifact):
-            findings.append(plugin.parse(plugin.run(hypothesis)))
+
+    def run_plugins(art: Artifact, chain: tuple[str, ...] = ()) -> list[Finding]:
+        out: list[Finding] = []
+        for plugin in plugins:
+            if not plugin.detect(art):
+                continue
+            for hypothesis in plugin.hypotheses(art):
+                finding = plugin.parse(plugin.run(hypothesis))
+                if chain:
+                    # Member findings keep their container provenance in
+                    # detail and in every flag chain.
+                    finding = replace(
+                        finding,
+                        detail=f"[{' > '.join(chain)}] {finding.detail}",
+                        flags=tuple(replace(f, chain=chain + f.chain)
+                                    for f in finding.flags))
+                out.append(finding)
+        return out
+
+    findings += run_plugins(artifact)
+    # Generic recursive container unwrapping: every member (zip/tar/
+    # gzip/zlib/bz2/xz, nested any order, appended archives carved) is
+    # re-fed through the same classify/plugin pipeline as the root, so
+    # nested-container challenges close as a class, not per format.
+    members, unwrap_notes = unwrap_containers(artifact.content)
+    if members or unwrap_notes:
+        unwrap_lines = [(f"unwrapped {len(members)} member(s) recursively "
+                         "(depth/count/size/ratio bounded, "
+                         "traversal/symlink-safe)")]
+        for member in members[:50]:
+            member_scores = classify(Artifact(member.name, member.data))
+            member_top = max(member_scores, key=lambda k: member_scores[k])
+            unwrap_lines.append(f"{' > '.join(member.chain)}: {len(member.data)} bytes, "
+                         f"type={identify(member.data)}, top={member_top}")
+        unwrap_lines += unwrap_notes
+        findings.append(Finding("forensics", "Container unwrapping",
+                                "\n".join(unwrap_lines), Confidence.LIKELY,
+                                "\n".join(unwrap_lines)))
+        for member in members[:50]:
+            if len(member.data) > 5_000_000:
+                continue
+            findings += run_plugins(
+                Artifact(member.name, member.data, source="container"),
+                member.chain)
     # Promote flags that only appear inside finding detail/evidence
     # (decoded JWT claims, carved entries, strings) into candidates.
     promoted: list[Finding] = []

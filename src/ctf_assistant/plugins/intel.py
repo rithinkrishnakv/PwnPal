@@ -74,9 +74,15 @@ def intel_notes(text: str, name: str = "") -> list[str]:
         ("handle", r"@[A-Za-z0-9_]{3,30}\b"),
     ):
         if label == "handle":
-            # Code decorators (@app.route) are not OSINT handles.
-            found = sorted({m.group(0) for m in re.finditer(pattern, text)
-                            if text[m.end():m.end() + 1] not in (".", "(")})[:15]
+            # Code decorators (@app.route) are not OSINT handles, and
+            # neither is an @ glued inside an encoded token (ROT47
+            # ciphertext manufactured "@E0C"): a real handle starts at
+            # a word boundary, preceded by space/quote/start.
+            found = sorted({
+                m.group(0) for m in re.finditer(pattern, text)
+                if text[m.end():m.end() + 1] not in (".", "(")
+                and (m.start() == 0
+                     or text[m.start() - 1] in " \t\n\"'([{<>:")})[:15]
         else:
             found = sorted(set(re.findall(pattern, text)))[:15]
         if found:
