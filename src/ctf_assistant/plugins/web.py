@@ -51,8 +51,73 @@ def decode_jwt(token: str) -> dict[str, Any]:
     return out
 
 
-def audit_source(text: str) -> list[str]:
+_PHP_SUPERGLOBAL = re.compile(r"\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b")
+_PHP_SQL_SINK = re.compile(
+    r"\b(?:mysqli_query|mysql_query|mysqli_multi_query|pg_query)\s*\(|"
+    r"->\s*(?:query|exec|multi_query)\s*\(")
+_SQL_VERB = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE|REPLACE)\b", re.IGNORECASE)
+
+
+def _php_sqli_notes(text: str) -> list[str]:
+    """PHP superglobal -> SQL string/sink taint, the classic login bypass.
+
+    Flags interpolation/concatenation of user input into SQL. Prepared
+    statements (prepare + bind) with placeholders are the safe shape and
+    are not flagged.
+    """
     notes: list[str] = []
+    if not _PHP_SUPERGLOBAL.search(text):
+        return notes
+    for match in _PHP_SUPERGLOBAL.finditer(text):
+        snippet = text[max(0, match.start() - 20):match.start() + 40]
+        notes.append(f"PHP user input source: {snippet.strip()!r} -> "
+                     "trace to SQL/HTML/file sinks")
+        break
+    tainted = set(re.findall(
+        r"(\$\w+)\s*=\s*\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b", text))
+    # One hop of assignment taint: $q = "... $user ..." / $q = $user . ...
+    for _ in range(2):
+        for var, rhs in re.findall(r"(\$\w+)\s*=\s*([^;]+);", text):
+            # String building only: $res = mysqli_query(...) is a result
+            # handle, not tainted input.
+            if var not in tainted and any(t in rhs for t in tainted) \
+                    and ("'" in rhs or '"' in rhs or "." in rhs) \
+                    and "(" not in rhs.split(".")[0]:
+                tainted.add(var)
+    prepared = bool(re.search(r"->\s*prepare\s*\(|mysqli_prepare\s*\(", text))
+    interpolated = False
+    for match in re.finditer(r'"[^"\n]*"|\'[^\'\n]*\'', text):
+        literal = match.group(0)
+        if _SQL_VERB.search(literal) and (
+                _PHP_SUPERGLOBAL.search(literal)
+                or any(t in literal for t in tainted)):
+            interpolated = True
+    concat_targets = [re.escape(t) for t in tainted]
+    concat_targets.append(r"\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b")
+    concatenated = bool(re.search(
+        r"(?:SELECT|INSERT|UPDATE|DELETE)[^;\n]{0,160}\.\s*(?:"
+        + "|".join(concat_targets) + r")",
+        text, re.IGNORECASE))
+    sink = _PHP_SQL_SINK.search(text)
+    sink_tainted = bool(sink and any(
+        t in text[sink.start():sink.start() + 200] for t in tainted))
+    if (interpolated or concatenated or sink_tainted) and not (
+            prepared and not interpolated and not concatenated):
+        notes.append(
+            "SQL injection hypothesis: PHP user input "
+            f"({', '.join(sorted(tainted)) or 'superglobal'}) interpolated/"
+            "concatenated into SQL query"
+            + (" reaching mysqli_query/query sink" if sink else "")
+            + " -> classic auth-bypass shape; prepared statements missing. "
+            "Benign probe first, CTF target only")
+    elif prepared:
+        notes.append("prepared statement present -> SQLi less likely; "
+                     "check placeholder coverage for every input")
+    return notes
+
+
+def audit_source(text: str) -> list[str]:
+    notes: list[str] = _php_sqli_notes(text)
     for pattern, label, hint in SOURCE_PATTERNS:
         for match in re.finditer(pattern, text, re.IGNORECASE | re.DOTALL):
             snippet = match.group(0).strip().replace("\n", " ")[:160]
@@ -129,7 +194,9 @@ class WebPlugin(BasePlugin):
         text = artifact.content[:200_000].decode(errors="ignore").lower()
         return any(s in text for s in ("<html", "<form", "http://", "https://",
                                         "fetch(", "set-cookie", "eyj", "def app",
-                                        "express()", "flask", "django", "laravel"))
+                                        "express()", "flask", "django", "laravel",
+                                        "<?php", "<?=", "$_get", "$_post",
+                                        "$_request", "mysqli", "wordpress"))
 
     def hypotheses(self, artifact: Artifact) -> list[Hypothesis]:
         self._artifact = artifact

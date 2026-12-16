@@ -1,5 +1,35 @@
 # Changelog
 
+## 6.1.0 — confidence honesty + coverage (16 Dec 2026)
+- **Thin-margin solver keys downgrade to GUESS.** Repeating-XOR columns
+  won by <0.30 log-likelihood/byte (or <8 bytes) and Vigenere columns
+  with thin chi-squared margins / brute-forced shifts with thin score
+  margins mark the solve weak; flags from weak solves are GUESS, never
+  LIKELY. Fixes the fresh-blind wrong-LIKELY near-miss flag. Crib solves
+  are exact and exempt. Solver tuples now return a `weak` flag.
+- **Prose gating for solvers.** XOR/Vigenere no longer run on ordinary
+  sentences (or prose children manufactured by rot13/reverse/base85);
+  ciphertext-shaped nodes (decoded blobs, bare tokens, flag-shaped
+  tokens) still solve. Template flags (FLAG{password}) no longer
+  trigger a Vigenere solve of the surrounding prose. Identity-ish
+  XOR "solves" (mostly-zero key) rejected.
+- **RSA common modulus**: parse n/e1/c1/e2/c2 (incl. tuple shape),
+  Bezout solve with modular inverses, verified by re-encryption
+  before any flag is emitted.
+- **AES-ECB detector**: repeated 16-byte blocks in hex/base64
+  ciphertext reported as an ECB hypothesis (padding blocks ignored).
+- **PHP SQLi**: superglobal -> variable -> SQL interpolation/
+  concatenation taint into mysqli_query/query sinks; prepared
+  statements not flagged. PHP signals raise web classification.
+- **DMS coordinates**: 10°31'12.0"N 76°13'48.0"E (unicode primes,
+  decimal-minutes, S/W) parsed, converted, and constructed into
+  FLAG{lat,lon} templates at the stated precision. Code decorators
+  (@app.route) no longer extracted as OSINT handles.
+- Fresh blind set re-run: 6/12 -> **8/12 solved** (8/9 flag-bearing,
+  3/3 partial-ceiling correct hypotheses, 1 GUESS FP, **0 LIKELY FP**);
+  regression set unchanged 11/12 + 1 ceiling. Tests 52 -> 69,
+  ruff + mypy strict clean.
+
 ## 6.0.0 — blind-test hardening (16 Dec 2026)
 - Blind test 4/12 -> 11/12 solved on re-run (1 partial: Solidity
   reentrancy hypothesis, no flag literal to find), LIKELY false

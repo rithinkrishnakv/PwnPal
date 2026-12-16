@@ -12,10 +12,10 @@ checks across crypto, forensics, web, RE/pwn, and intel, and reports
 findings with honest confidence labels.
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-52%20passed-brightgreen)](#tests)
+[![Tests](https://img.shields.io/badge/tests-69%20passed-brightgreen)](#tests)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-zero-success)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
-[![Version](https://img.shields.io/badge/version-6.0.0-purple)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-6.1.0-purple)](CHANGELOG.md)
 
 </div>
 
@@ -44,11 +44,11 @@ PYTHONPATH=src python3 -m ctf_assistant.cli analyze challenge.zip --out report.m
 
 | Category | Coverage |
 |---|---|
-| 🔐 Crypto / encoding | Bounded decoder chaining (depth ≤4): base64/32/58/85, hex, URL, ROT13, reverse, single + repeating-key XOR, bounded Vigenère solve — flag checked after **every** step, full chain recorded, encoded tokens extracted from prose. Hash ID + wordlist cracking (md5/sha1/sha256, bounded), index of coincidence, RSA small-e + Wiener checks, optional RsaCtfTool detection |
+| 🔐 Crypto / encoding | Bounded decoder chaining (depth ≤4): base64/32/58/85, hex, URL, ROT13, reverse, single + repeating-key XOR, bounded Vigenère solve — flag checked after **every** step, full chain recorded, encoded tokens extracted from prose. Hash ID + wordlist cracking (md5/sha1/sha256, bounded), index of coincidence, RSA small-e + Wiener + common-modulus (Bézout, verified by re-encryption), AES-ECB repeated-block detector, optional RsaCtfTool detection. Thin-margin solver keys downgrade flags to GUESS — LIKELY stays honest |
 | 🔎 Forensics / stego | Magic bytes, entropy, SHA256, strings, embedded signatures, PNG text chunks, ZIP listing, appended ZIP/gzip carving (in-memory, traversal/symlink-safe), PCAP summary. Safe ZIP extraction (zip-slip / symlink / size guards). Adapters for exiftool, binwalk, steghide — allowlisted, no shell, timeouts, version detection, golden-output parsers |
-| 🌐 Web | Offline source/header audit: HTML comments, JS endpoints, forms, SQL/SSTI/IDOR hypotheses, secret signals, JWT decode-only (never forged), cookie flags. `pwnpal probe` = GET-only through your VeToD scope proxy, exact host allowlist, rate-limited |
+| 🌐 Web | Offline source/header audit: HTML comments, JS endpoints, forms, SQL/SSTI/IDOR hypotheses incl. PHP superglobal→SQL taint, secret signals, JWT decode-only (never forged), cookie flags. `pwnpal probe` = GET-only through your VeToD scope proxy, exact host allowlist, rate-limited |
 | ♟️ RE / Pwn | Pure-Python ELF/PE static triage: arch, PIE/NX/RELRO/ASLR/CFG, sections, strings, suspicious APIs, canary check, pwntools scaffold generator. **Binaries are never executed** |
-| 🧭 Intel | OSINT public-artifact extraction + checklist (no facial recognition, no doxxing), Solidity patterns (reentrancy, `tx.origin`, delegatecall…), AI/ML signals (pickle = code exec, never loaded), hardware/IoT hints (UART/SPI/I2C/JTAG) |
+| 🧭 Intel | OSINT public-artifact extraction (incl. DMS coordinates → decimal) + checklist (no facial recognition, no doxxing), Solidity patterns (reentrancy, `tx.origin`, delegatecall…), AI/ML signals (pickle = code exec, never loaded), hardware/IoT hints (UART/SPI/I2C/JTAG) |
 | 🏁 Competition | CTFd pull (`/api/v1/challenges`), team board with owner/status/timer/handoff, autonomous / assisted / learning modes, plugin SDK with entry-point discovery |
 
 ## Commands
@@ -100,7 +100,7 @@ Use PwnPal only on challenges and systems you're authorized to test.
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q        # 52 passed
+python -m pytest -q        # 69 passed
 ruff check src tests       # clean
 mypy src                   # strict, clean
 ```
@@ -112,7 +112,10 @@ see [KALI_TEST_WRITEUP.md](KALI_TEST_WRITEUP.md). Independent blind test
 same set re-runs at **11/12 solved, 1 partial, 0 LIKELY false positives**
 — see [BLIND_TEST.md](BLIND_TEST.md) (note: the re-run set is the one
 the fixes were tuned against, so treat it as regression evidence, not a
-fresh blind score).
+fresh blind score). A second, fresh held-out set scored 6/12 at V6.0;
+V6.1 (confidence honesty + coverage) re-runs it at **8/12 solved —
+8/9 flag-bearing, 3/3 partial-ceiling hypotheses, 0 LIKELY false
+positives** — see [BLIND_TEST_V6_FRESH.md](BLIND_TEST_V6_FRESH.md).
 
 ## Roadmap
 
@@ -124,6 +127,7 @@ fresh blind score).
 | V4 | OSINT / blockchain / AI-ML / hardware hints | ✅ Done |
 | V5 | Modes, team board, plugin SDK, mascot CLI | ✅ Done |
 | V6 | Blind-test hardening: prose tokens, XOR/Vigenère/hash solvers, carving, FP gating, VeToD fail-closed | ✅ Done |
+| V6.1 | Confidence honesty (thin-margin GUESS), prose gating, RSA common-modulus, ECB detector, PHP SQLi, DMS coords | ✅ Done |
 | V7 | Optional free/local AI provider — fully usable without | 🔭 Future |
 
 ## Limitations (honest)

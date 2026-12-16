@@ -21,6 +21,47 @@ AI_ML = ("prompt injection", "system prompt", "jailbreak", "pickle", "torch.load
          "model", "dataset", "adversarial", "embedding", "tokenizer", "onnx", "safetensors")
 
 
+_DMS_COMPONENT = re.compile(
+    r"(?P<deg>\d{1,3})\s*(?:°|deg(?:rees)?\.?)\s*"
+    r"(?P<min>\d{1,2}(?:\.\d+)?)\s*(?:'|′|min(?:utes)?\.?)?\s*"
+    r"(?:(?P<sec>\d{1,2}(?:\.\d+)?)\s*(?:\"|″|sec(?:onds)?\.?)?)?\s*"
+    r"(?P<hemi>[NSEW])\b")
+
+
+def parse_dms_coordinates(text: str) -> list[tuple[float, float]]:
+    """DMS pairs like 10°31'12.0\"N 76°13'48.0\"E -> decimal (lat, lon).
+
+    Also accepts unicode primes, `deg` wording, and decimal-minutes
+    (10°31.2'N). S/W hemispheres are negative; minutes/seconds >= 60
+    and out-of-range latitudes/longitudes are rejected.
+    """
+    components: list[tuple[float, str]] = []
+    for match in _DMS_COMPONENT.finditer(text):
+        deg = int(match.group("deg"))
+        minutes = float(match.group("min"))
+        seconds = float(match.group("sec") or 0)
+        hemi = match.group("hemi")
+        if minutes >= 60 or seconds >= 60:
+            continue
+        value = deg + minutes / 60 + seconds / 3600
+        if hemi in "SW":
+            value = -value
+        if hemi in "NS" and abs(value) > 90:
+            continue
+        if hemi in "EW" and abs(value) > 180:
+            continue
+        components.append((round(value, 10), hemi))
+    pairs: list[tuple[float, float]] = []
+    pending_lat: float | None = None
+    for value, hemi in components:
+        if hemi in "NS":
+            pending_lat = value
+        elif pending_lat is not None:
+            pairs.append((pending_lat, value))
+            pending_lat = None
+    return pairs
+
+
 def intel_notes(text: str, name: str = "") -> list[str]:
     notes: list[str] = []
     lower = text.lower()
@@ -32,10 +73,20 @@ def intel_notes(text: str, name: str = "") -> list[str]:
         ("coordinates", r"-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}"),
         ("handle", r"@[A-Za-z0-9_]{3,30}\b"),
     ):
-        found = sorted(set(re.findall(pattern, text)))[:15]
+        if label == "handle":
+            # Code decorators (@app.route) are not OSINT handles.
+            found = sorted({m.group(0) for m in re.finditer(pattern, text)
+                            if text[m.end():m.end() + 1] not in (".", "(")})[:15]
+        else:
+            found = sorted(set(re.findall(pattern, text)))[:15]
         if found:
             notes.append(f"OSINT {label}: {found} (public-source verify; no facial "
                          "recognition/doxxing)")
+    dms = parse_dms_coordinates(text)
+    if dms:
+        rendered = [(round(lat, 5), round(lon, 5)) for lat, lon in dms]
+        notes.append(f"OSINT DMS coordinates: {rendered} decimal degrees "
+                     "(public-source verify; no facial recognition/doxxing)")
     if any(k in lower for k in ("osint", "geolocat", "street view", "whois", "wayback")):
         notes.append("OSINT checklist: reverse-image (landmarks/text, not faces), "
                      "EXIF, Wayback, cert transparency, DNS history, map/street-view "
@@ -97,14 +148,29 @@ class IntelPlugin(BasePlugin):
         text = self._artifact.content.decode(errors="ignore")
         notes = intel_notes(text, self._artifact.name)
         flags = find_flags(text, (), self.known_prefixes)
-        template = re.search(r"([A-Za-z][A-Za-z0-9_]*)\{lat,lon\}", text)
+        template = re.search(r"([A-Za-z][A-Za-z0-9_]*)\{lat([,_])lon\}", text)
         coords = re.search(r"(-?\d{1,3}\.\d{4,})\s*,\s*(-?\d{1,3}\.\d{4,})", text)
         if template and coords:
-            value = f"{template.group(1)}{{{coords.group(1)},{coords.group(2)}}}"
+            sep = template.group(2)
+            value = f"{template.group(1)}{{{coords.group(1)}{sep}{coords.group(2)}}}"
             flags.append(FlagCandidate(
                 value, Confidence.LIKELY, ("osint-coords",),
                 "coordinates extracted; format from challenge template"))
             notes.append(f"constructed from template + coordinates: {value}")
+        elif template:
+            dms = parse_dms_coordinates(text)
+            if dms:
+                stated = re.search(r"(\d)\s*decimal places", text.lower())
+                places = int(stated.group(1)) if stated else 5
+                lat, lon = dms[0]
+                sep = template.group(2)
+                value = (f"{template.group(1)}{{{lat:.{places}f}{sep}"
+                         f"{lon:.{places}f}}}")
+                flags.append(FlagCandidate(
+                    value, Confidence.LIKELY, ("osint-dms-coords",),
+                    "DMS coordinates converted to decimal; format and "
+                    "precision from challenge template"))
+                notes.append(f"constructed from template + DMS coordinates: {value}")
         return RawResult(hypothesis.id, True, "\n".join(notes) or "no intel signals",
                          {"flags": flags, "notes": notes})
 

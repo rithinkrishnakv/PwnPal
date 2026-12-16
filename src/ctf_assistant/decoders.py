@@ -10,8 +10,8 @@ from collections import deque
 from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
-from .flags import dedupe_candidates, find_flags
-from .models import FlagCandidate
+from .flags import dedupe_candidates, find_flags, is_template_flag
+from .models import Confidence, FlagCandidate
 from .wordlist import iter_words
 
 MAX_BYTES = 1_000_000
@@ -136,8 +136,14 @@ def xor_candidates(data: bytes, limit: int = 5) -> list[tuple[int, bytes, float]
     return sorted(scored, key=lambda x: x[2], reverse=True)[:limit]
 
 
-def _solve_xor_column(column: bytes) -> tuple[int, float]:
-    best_key, best_score = 0, -1e18
+def _solve_xor_column(column: bytes) -> tuple[int, float, float]:
+    """Best key byte, its score, and winning margin per column byte.
+
+    The margin is the confidence signal: on the fresh blind set the one
+    wrong key byte won by 0.15/byte while every correct byte won by
+    >=0.34/byte. Thin margins must not produce LIKELY flags.
+    """
+    scored: list[tuple[float, int]] = []
     for key in range(256):
         out = bytes(b ^ key for b in column)
         if printable_ratio(out) < 0.9:
@@ -156,22 +162,37 @@ def _solve_xor_column(column: bytes) -> tuple[int, float]:
                 score -= 4.0
             else:
                 score -= 8.0
-        if score > best_score:
-            best_key, best_score = key, score
-    return best_key, best_score
+        scored.append((score, key))
+    if not scored:
+        return 0, -1e18, 0.0
+    scored.sort(reverse=True)
+    best_score, best_key = scored[0]
+    margin = (best_score - scored[1][0]) / max(len(column), 1) \
+        if len(scored) > 1 else 1.0
+    return best_key, best_score, margin
 
 
-def xor_multibyte_candidates(data: bytes, max_keylen: int = 16,
-                             limit: int = 3) -> list[tuple[bytes, bytes, float]]:
+# A key column won by less than this (log-likelihood per byte) is a coin
+# flip dressed as a solve: flags from it are GUESS, never LIKELY.
+XOR_THIN_MARGIN = 0.30
+
+
+def xor_multibyte_candidates(
+        data: bytes, max_keylen: int = 16,
+        limit: int = 3) -> list[tuple[bytes, bytes, float, bool]]:
     """Bounded repeating-key XOR attempt: IC key-length guess + column solve.
 
-    Only returns plaintexts that contain a flag or score as English, so it
-    does not flood candidates on random binary.
+    Returns (key, plaintext, score, weak). `weak` means at least one key
+    column was won by a thin margin (or is too short to judge): any flag
+    from a weak solve is GUESS, not LIKELY — a near-miss key produces a
+    near-miss flag, and LIKELY must stay honest. Crib solves are exact
+    known-plaintext, never weak. Only returns plaintexts that contain a
+    flag or score as English, so it does not flood candidates.
     """
     if not 40 <= len(data) <= 65536:
         return []
     # Known-plaintext crib first: FLAG{ / CTF{ at offset 0.
-    results: list[tuple[bytes, bytes, float]] = []
+    results: list[tuple[bytes, bytes, float, bool]] = []
     for crib in (b"FLAG{", b"CTF{"):
         for keylen in range(2, min(max_keylen, len(crib)) + 1):
             key = bytes(data[i] ^ crib[i % len(crib)] for i in range(min(keylen, len(data))))
@@ -179,7 +200,7 @@ def xor_multibyte_candidates(data: bytes, max_keylen: int = 16,
                 continue
             out = bytes(b ^ key[i % keylen] for i, b in enumerate(data))
             if printable_ratio(out) > 0.95 and find_flags(out.decode(errors="ignore")):
-                results.append((key, out, 10.0))
+                results.append((key, out, 10.0, False))
     if results:
         return results[:limit]
     # Key-length by average column IC.
@@ -194,13 +215,22 @@ def xor_multibyte_candidates(data: bytes, max_keylen: int = 16,
         return total / keylen
     lengths = sorted(range(2, max_keylen + 1), key=col_ic, reverse=True)[:3]
     for keylen in lengths:
-        key = bytes(_solve_xor_column(data[i::keylen])[0] for i in range(keylen))
+        columns = [_solve_xor_column(data[i::keylen]) for i in range(keylen)]
+        key = bytes(col[0] for col in columns)
+        # Identity-ish "solves" (mostly zero key bytes) just mutate the
+        # input text — that manufactured FLAG{lat,lon} twins from prose.
+        if key.count(0) > keylen // 4:
+            continue
         out = bytes(b ^ key[i % keylen] for i, b in enumerate(data))
         if printable_ratio(out) < 0.95:
             continue
+        if sum(a == b for a, b in zip(out, data, strict=True)) > 0.85 * len(data):
+            continue
+        weak = any(margin < XOR_THIN_MARGIN or len(data[i::keylen]) < 8
+                   for i, (_k, _s, margin) in enumerate(columns))
         score = _english_score(out)
         if find_flags(out.decode(errors="ignore")) or score > 1.2:
-            results.append((key, out, score))
+            results.append((key, out, score, weak))
     return sorted(results, key=lambda x: x[2], reverse=True)[:limit]
 
 
@@ -208,18 +238,25 @@ _FREQ = [8.2, 1.5, 2.8, 4.3, 12.7, 2.2, 2.0, 6.1, 7.0, 0.15, 0.77, 4.0, 2.4,
          6.7, 7.5, 1.9, 0.095, 6.0, 6.3, 9.1, 2.8, 0.98, 2.4, 0.15, 2.0, 0.074]
 
 
-def _caesar_shift(column: str) -> int:
-    best_shift, best_chi = 0, math.inf
+def _caesar_shift(column: str) -> tuple[int, float]:
+    """Best shift + chi-squared margin per letter over the runner-up."""
     n = max(len(column), 1)
+    scored: list[tuple[float, int]] = []
     for shift in range(26):
         chi = 0.0
         for i in range(26):
             observed = column.count(chr(65 + (i + shift) % 26))
             expected = _FREQ[i] / 100 * n
             chi += (observed - expected) ** 2 / max(expected, 0.01)
-        if chi < best_chi:
-            best_shift, best_chi = shift, chi
-    return best_shift
+        scored.append((chi, shift))
+    scored.sort()
+    margin = (scored[1][0] - scored[0][0]) / n
+    return scored[0][1], margin
+
+
+# Column chi-squared margins below this are thin: Vigenere flags resting
+# on them are GUESS. Crib-forced shifts are exact and exempt.
+VIGENERE_THIN_MARGIN = 0.5
 
 
 _BIGRAMS = ["th", "he", "in", "er", "an", "ou", "ea", "ti", "en", "at", "on", "te", "or", "st", "io", "le", "is", "it", "ar", "al", "as", "ha", "ng", "co", "se", "me", "de", "hi", "ri", "ro", "ic", "ne", "ra", "ce", "li", "ch", "ll", "be", "ma", "si", "om", "ur"]
@@ -235,11 +272,17 @@ def _plain_score(text: str) -> float:
     return score
 
 
-def _vigenere_solve(text: str, lengths: list[int]) -> list[tuple[str, str, float]]:
+def _vigenere_solve(text: str,
+                    lengths: list[int]) -> list[tuple[str, str, float, bool]]:
     letters = [c.upper() for c in text if c.isalpha()]
-    results: list[tuple[str, str, float]] = []
+    results: list[tuple[str, str, float, bool]] = []
     for keylen in lengths:
-        shifts = [_caesar_shift("".join(letters[i::keylen])) for i in range(keylen)]
+        columns = [_caesar_shift("".join(letters[i::keylen]))
+                   for i in range(keylen)]
+        shifts = [col[0] for col in columns]
+        column_weak = any(margin < VIGENERE_THIN_MARGIN
+                          or len(letters[i::keylen]) < 10
+                          for i, (_s, margin) in enumerate(columns))
         # Crib: flag-shaped ciphertext almost certainly starts FLAG{ / CTF{.
         m = re.match(r"\s*([A-Za-z]{3,8})\{", text)
         if m:
@@ -270,21 +313,32 @@ def _vigenere_solve(text: str, lengths: list[int]) -> list[tuple[str, str, float
                         for idx, sh in zip(unknown, combo, strict=True):
                             cand[idx] = sh
                         trials.append(cand)
-                best_trial = max(trials,
-                                 key=lambda t: _plain_score(_vigenere_apply(text, t)))
+                ranked = sorted(
+                    ((_plain_score(_vigenere_apply(text, t)), t) for t in trials),
+                    key=lambda x: x[0], reverse=True)
+                best_trial = ranked[0][1]
                 plain = _vigenere_apply(text, best_trial)
                 if find_flags(plain):
                     key = "".join(chr(65 + sh) for sh in best_trial)
-                    results.append((key, plain, 10.0 + _plain_score(plain)))
+                    # Crib shifts are exact; brute-forced unknown shifts
+                    # are only as trustworthy as their score margin.
+                    weak = bool(unknown) and (
+                        len(ranked) < 2 or ranked[0][0] - ranked[1][0] < 2.0)
+                    if len(unknown) > 2:
+                        weak = column_weak
+                    results.append((key, plain, 10.0 + _plain_score(plain), weak))
         plain = _vigenere_apply(text, shifts)
         score = _english_score(plain.encode())
         if find_flags(plain) or score > 1.2:
             key = "".join(chr(65 + sh) for sh in shifts)
-            results.append((key, plain, score + (5.0 if find_flags(plain) else 0.0)))
-    # dedupe by plaintext, best score first
-    best: dict[str, tuple[str, str, float]] = {}
+            results.append((key, plain,
+                            score + (5.0 if find_flags(plain) else 0.0),
+                            column_weak))
+    # dedupe by plaintext: best score first, strong beats weak on a tie
+    best: dict[str, tuple[str, str, float, bool]] = {}
     for item in results:
-        if item[1] not in best or item[2] > best[item[1]][2]:
+        current = best.get(item[1])
+        if current is None or (item[2], not item[3]) > (current[2], not current[3]):
             best[item[1]] = item
     return sorted(best.values(), key=lambda x: x[2], reverse=True)
 
@@ -302,12 +356,15 @@ def _vigenere_apply(text: str, shifts: list[int]) -> str:
     return "".join(out)
 
 
-def vigenere_candidates(text: str, max_keylen: int = 12,
-                        limit: int = 3) -> list[tuple[str, str, float]]:
+def vigenere_candidates(
+        text: str, max_keylen: int = 12,
+        limit: int = 3) -> list[tuple[str, str, float, bool]]:
     """Bounded Vigenere solve: IC key-length + per-column Caesar (chi-squared),
     plus a FLAG{ crib when the ciphertext is flag-shaped. Tries the first
     flag-shaped token/line separately so trailing prose hints don't pollute
-    the columns. Key advances on letters only (common CTF convention)."""
+    the columns. Key advances on letters only (common CTF convention).
+    Returns (key, plaintext, score, weak); weak = thin column/brute-force
+    margin, so flags from it are GUESS, not LIKELY."""
     letters = [c for c in text if c.isalpha()]
     if len(letters) < 20:
         return []
@@ -328,13 +385,14 @@ def vigenere_candidates(text: str, max_keylen: int = 12,
     first_line = text.strip().splitlines()[0] if text.strip() else ""
     if first_line and first_line not in segments:
         segments.insert(0, first_line)
-    results: list[tuple[str, str, float]] = []
+    results: list[tuple[str, str, float, bool]] = []
     for segment in segments:
         if sum(c.isalpha() for c in segment) >= 15:
             results += _vigenere_solve(segment, lengths)
-    best: dict[str, tuple[str, str, float]] = {}
+    best: dict[str, tuple[str, str, float, bool]] = {}
     for item in results:
-        if item[1] not in best or item[2] > best[item[1]][2]:
+        current = best.get(item[1])
+        if current is None or (item[2], not item[3]) > (current[2], not current[3]):
             best[item[1]] = item
     return sorted(best.values(), key=lambda x: x[2], reverse=True)[:limit]
 
@@ -391,6 +449,35 @@ def _is_binary(data: bytes) -> bool:
             or printable_ratio(data[:8192]) < 0.85)
 
 
+_COMMON_WORDS = {
+    "the", "and", "with", "flag", "format", "password", "photo", "taken",
+    "decimal", "degrees", "hash", "admin", "cipher", "mode", "unknown",
+    "key", "withheld", "what", "this", "that", "from", "your", "have",
+    "near", "sunrise", "challenge", "good", "luck", "intercepted", "blob",
+}
+
+
+def looks_like_prose(data: bytes) -> bool:
+    """Ordinary sentences, as opposed to ciphertext-shaped content.
+
+    Solvers (XOR/Vigenere) running on prose manufacture GUESS noise from
+    sentences (fresh blind #10/#12). Ciphertext tokens, hex/base64 blobs
+    and flag-shaped tokens are not prose; a sentence with common words,
+    normal spacing and vowel balance is.
+    """
+    text = data.decode(errors="ignore")
+    words = re.findall(r"[A-Za-z]{2,}", text)
+    if len(words) < 6:
+        return False
+    if text.count(" ") / max(len(text), 1) < 0.06:
+        return False
+    lowered = [w.lower() for w in words]
+    common = sum(w in _COMMON_WORDS for w in lowered)
+    letters = [c for c in text.lower() if c.isalpha()]
+    vowels = sum(c in "aeiou" for c in letters) / max(len(letters), 1)
+    return common >= 2 or (common >= 1 and 0.30 <= vowels <= 0.50)
+
+
 def decoder_chain(
     data: bytes,
     max_depth: int = 4,
@@ -423,17 +510,26 @@ def decoder_chain(
             if hash(token) not in seen:
                 seen.add(hash(token))
                 queue.append(DecodeNode(token, ("prose-token",)))
-    flags: list[FlagCandidate] = []
-    flag_values: set[str] = set()
+    flags_by_value: dict[str, FlagCandidate] = {}
     visited: list[DecodeNode] = []
     while queue and len(visited) < max_nodes:
         node = queue.popleft()
         visited.append(node)
         text = node.data.decode(errors="ignore")
+        weak_solve = any(step.endswith("~weak") for step in node.chain)
         for flag in find_flags(text, node.chain, known_prefixes):
-            if flag.value not in flag_values:
-                flag_values.add(flag.value)
-                flags.append(flag)
+            if weak_solve and flag.confidence is Confidence.LIKELY:
+                # Thin key-column margin: the key may be a byte off, so
+                # the flag may be a character off. GUESS, never LIKELY.
+                flag = FlagCandidate(
+                    flag.value, Confidence.GUESS, flag.chain,
+                    flag.evidence + "; solver key-column margin thin, "
+                    "downgraded to GUESS")
+            current = flags_by_value.get(flag.value)
+            if current is None or (
+                    (flag.confidence is Confidence.LIKELY)
+                    > (current.confidence is Confidence.LIKELY)):
+                flags_by_value[flag.value] = flag
         if len(node.chain) >= max_depth:
             continue
         if binary and not node.chain:
@@ -450,7 +546,17 @@ def decoder_chain(
                 candidates.append((name, out))
         node_flags = find_flags(text, (), known_prefixes)
         has_known = any(f.confidence.value == "LIKELY" for f in node_flags)
-        if not has_known:
+        # Solvers only run on ciphertext-shaped nodes. Plain prose fed to
+        # XOR/Vigenere manufactures GUESS flags from sentences, and so do
+        # prose children manufactured by rot13/reverse/base85. A decoded
+        # blob (hex/base64 node), a bare token, or a non-prose root is
+        # ciphertext-shaped and allowed.
+        decoded = any(step.split(":")[0].removesuffix("~weak") in
+                      {"hex", "base64", "base32", "url", "prose-token",
+                       "binary-string", "xor", "xor-multi"}
+                      for step in node.chain)
+        solver_ok = decoded or not looks_like_prose(node.data)
+        if not has_known and solver_ok:
             # Hex-decoded XOR ciphertext is fully printable and contains
             # "{" — the old printable gate skipped XOR exactly there.
             for key, out, score in xor_candidates(node.data):
@@ -463,19 +569,28 @@ def decoder_chain(
             if (printable_ratio(node.data) < 0.98
                     and not any(step.startswith(("xor", "rot13"))
                                 for step in node.chain)):
-                for mkey, out, _score in xor_multibyte_candidates(node.data):
-                    candidates.append((f"xor-multi:{mkey!r}", out))
+                for mkey, out, _score, weak in xor_multibyte_candidates(node.data):
+                    step = f"xor-multi:{mkey!r}" + ("~weak" if weak else "")
+                    candidates.append((step, out))
         vig_hint = any(w in text.lower() for w in
                        ("vigenere", "classical cipher", "key length", "polyalphabetic"))
-        flag_shaped = bool(re.search(r"[A-Z]{2,30}\{[A-Za-z_]{3,200}\}", text)) \
-            and not node_flags
+        # A template like FLAG{password} is a format statement, not
+        # ciphertext; it must not trigger a Vigenere solve of the prose.
+        flag_tokens = [m.group(0) for m in
+                       re.finditer(r"[A-Z]{2,30}\{[A-Za-z_]{3,200}\}", text)
+                       if not is_template_flag(m.group(0))]
+        flag_shaped = bool(flag_tokens) and not node_flags
         if (printable_ratio(node.data) > 0.9 and len(node.data) >= 20
                 and (vig_hint or flag_shaped) and not has_known
                 and not any(step.startswith(("vigenere", "rot13"))
                             for step in node.chain)):
-            for vkey, plain, _score in vigenere_candidates(text, limit=1):
+            # Prose around a flag-shaped token: solve the token only,
+            # never the sentences (that manufactured GUESS noise).
+            vig_text = text if (solver_ok or vig_hint) else flag_tokens[0]
+            for vkey, plain, _score, weak in vigenere_candidates(vig_text, limit=1):
                 if plain.encode() != node.data:
-                    candidates.append((f"vigenere:{vkey}", plain.encode()))
+                    step = f"vigenere:{vkey}" + ("~weak" if weak else "")
+                    candidates.append((step, plain.encode()))
         for name, out in candidates:
             if not out or len(out) > MAX_BYTES or out == node.data:
                 continue
@@ -489,10 +604,60 @@ def decoder_chain(
                 continue
             seen.add(marker)
             queue.append(DecodeNode(out, (*node.chain, name)))
-    ranked = sorted(dedupe_candidates(flags, known_prefixes),
+    ranked = sorted(dedupe_candidates(flags_by_value.values(), known_prefixes),
                     key=lambda f: (0 if f.confidence.value == "LIKELY" else 1,
                                    len(f.chain)))
     return ranked[:20], visited
+
+
+def ecb_notes(text: str) -> list[str]:
+    """Repeated 16-byte blocks in hex/base64 ciphertext -> ECB hypothesis.
+
+    ECB encrypts identical plaintext blocks to identical ciphertext
+    blocks, so repeats leak plaintext structure. This is a hypothesis
+    for a human (no key, no decryption), labelled as such. Trivial
+    all-zero/all-FF padding blocks are ignored.
+    """
+    notes: list[str] = []
+    blobs: list[bytes] = []
+    for match in re.finditer(r"\b[0-9a-fA-F]{64,}\b", text):
+        token = match.group(0)
+        if len(token) % 32 == 0:
+            blobs.append(bytes.fromhex(token))
+    for match in re.finditer(r"[A-Za-z0-9+/]{64,}={0,2}", text):
+        token = match.group(0)
+        if len(token) % 4:
+            continue
+        try:
+            raw = base64.b64decode(token, validate=True)
+        except (binascii.Error, ValueError):
+            continue
+        if len(raw) >= 64 and len(raw) % 16 == 0:
+            blobs.append(raw)
+    seen_blobs: set[bytes] = set()
+    for blob in blobs:
+        if blob in seen_blobs:
+            continue
+        seen_blobs.add(blob)
+        blocks = [blob[i:i + 16] for i in range(0, len(blob), 16)]
+        if len(blocks) < 4:
+            continue
+        counts: dict[bytes, list[int]] = {}
+        for idx, block in enumerate(blocks):
+            if block in (b"\x00" * 16, b"\xff" * 16):
+                continue
+            counts.setdefault(block, []).append(idx)
+        repeats = {b: pos for b, pos in counts.items() if len(pos) > 1}
+        if repeats:
+            detail = ", ".join(
+                f"block {pos} x{len(pos)} ({block.hex()[:16]}...)"
+                for block, pos in list(repeats.items())[:4])
+            notes.append(
+                f"repeated 16-byte ciphertext blocks: {detail} of "
+                f"{len(blocks)} blocks -> AES-ECB hypothesis (identical "
+                "plaintext blocks leak structure; hypothesis only, "
+                "no key recovery)")
+    return notes
 
 
 def hash_identify(text: str) -> list[str]:

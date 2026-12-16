@@ -15,6 +15,7 @@ MODES = ("autonomous", "assisted", "learning")
 _CRYPTO_KEYWORDS = (
     "rsa", "modulus", "cipher", "vigenere", "caesar", "rot13", "xor",
     "encrypt", "decrypt", "ciphertext", "md5", "sha-1", "sha-256", "sha256",
+    "aes", "ecb", "common modulus",
     "hash", "private key", "public exponent", "begin rsa", "begin private",
 )
 _INTEL_SIGNALS = (
@@ -64,12 +65,18 @@ def classify(artifact: Artifact) -> dict[str, float]:
         scores["forensics"] = 0.9
     if entropy(artifact.content) > 7.5:
         scores["crypto"] = max(scores["crypto"], 0.6)
-    if any(s in text for s in ("<html", "<form", "fetch(", "flask", "express")):
+    if any(s in text for s in ("<html", "<form", "fetch(", "flask", "express",
+                               "<?php", "<?=", "$_get", "$_post", "$_request",
+                               "mysqli_query", "wordpress", "django", "laravel")):
         scores["web"] = 0.9
+    if artifact.name.lower().endswith((".php", ".html", ".htm", ".js")):
+        scores["web"] = max(scores["web"], 0.8)
     if re.search(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.", raw_text):
         scores["web"] = max(scores["web"], 0.8)  # JWT shape
     if re.search(r"-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}", raw_text):
         scores["intel"] = max(scores["intel"], 0.8)  # coordinate pair
+    if re.search(r"\d{1,3}\s*°\s*\d{1,2}", raw_text):
+        scores["intel"] = max(scores["intel"], 0.8)  # DMS coordinates
     if artifact.content.startswith((b"\x7fELF", b"MZ")):
         scores["reverse"] = 0.95
     if any(s in text for s in _INTEL_SIGNALS):

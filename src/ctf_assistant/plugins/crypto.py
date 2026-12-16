@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 import shutil
 
-from ..decoders import crack_hashes, decoder_chain, hash_identify, index_of_coincidence
+from ..decoders import crack_hashes, decoder_chain, ecb_notes, hash_identify, index_of_coincidence
+from ..flags import find_flags
 from ..models import Artifact, Confidence, Finding, FlagCandidate, Hypothesis, RawResult
 from ..rsa_checks import rsa_findings
 from .base import BasePlugin
@@ -39,7 +40,10 @@ class CryptoPlugin(BasePlugin):
             notes = rsa_findings(text)
             tool = shutil.which("RsaCtfTool") or shutil.which("rsactftool")
             notes.append(f"RsaCtfTool: {'found at ' + tool if tool else 'not installed (optional)'}")
-            return RawResult(hypothesis.id, True, "\n".join(notes), {"notes": notes})
+            rsa_flags = find_flags("\n".join(notes), ("rsa-solve",),
+                                   self.known_prefixes)
+            return RawResult(hypothesis.id, True, "\n".join(notes),
+                             {"notes": notes, "flags": rsa_flags})
         hashes = hash_identify(text)
         ic = index_of_coincidence(text)
         notes = []
@@ -57,6 +61,7 @@ class CryptoPlugin(BasePlugin):
                 hash_flags.append(FlagCandidate(
                     value, Confidence.LIKELY, (f"hash-crack:{cracked['algo']}",),
                     "password recovered by wordlist crack; format from challenge"))
+        notes += ecb_notes(text)
         notes += [f"hash in text: {m}" for m in
                   sorted(set(re.findall(r"\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{40}\b"
                                         r"|\b[0-9a-fA-F]{64}\b", text)))[:5]]
