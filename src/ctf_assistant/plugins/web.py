@@ -143,6 +143,10 @@ class WebPlugin(BasePlugin):
         notes.append("Active probes are NOT run by analyze; use `pwnpal probe` "
                      "with VeToD proxy + exact --scope-host (GET only, rate-limited).")
         flags = find_flags(text, (), self.known_prefixes)
+        for token in re.findall(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*",
+                                text):
+            decoded = json.dumps(decode_jwt(token), default=str)
+            flags += find_flags(decoded, ("jwt-claims",), self.known_prefixes)
         return RawResult(hypothesis.id, True, "\n".join(notes) or "no web signals",
                          {"flags": flags, "notes": notes})
 

@@ -5,7 +5,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .evidence import EvidenceStore
-from .flags import dedupe_candidates
+from .flags import dedupe_candidates, find_flags
 from .intake import entropy, identify
 from .models import Artifact, Finding
 from .sdk import assisted_next_steps, discover_plugins, learning_note
@@ -66,6 +66,10 @@ def classify(artifact: Artifact) -> dict[str, float]:
         scores["crypto"] = max(scores["crypto"], 0.6)
     if any(s in text for s in ("<html", "<form", "fetch(", "flask", "express")):
         scores["web"] = 0.9
+    if re.search(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.", raw_text):
+        scores["web"] = max(scores["web"], 0.8)  # JWT shape
+    if re.search(r"-?\d{1,3}\.\d{4,}\s*,\s*-?\d{1,3}\.\d{4,}", raw_text):
+        scores["intel"] = max(scores["intel"], 0.8)  # coordinate pair
     if artifact.content.startswith((b"\x7fELF", b"MZ")):
         scores["reverse"] = 0.95
     if any(s in text for s in _INTEL_SIGNALS):
@@ -77,8 +81,10 @@ def _dedupe_findings(findings: list[Finding],
                        known_prefixes: tuple[str, ...]) -> list[Finding]:
     """Keep each flag candidate once, under the first finding that reported
     the winning (best-confidence, shortest-chain) copy."""
-    kept = dedupe_candidates(
-        (flag for finding in findings for flag in finding.flags), known_prefixes)
+    kept = sorted(dedupe_candidates(
+        (flag for finding in findings for flag in finding.flags), known_prefixes),
+        key=lambda f: (0 if f.confidence.value == "LIKELY" else 1,
+                       len(f.chain)))[:20]
     remaining = list(kept)
     deduped: list[Finding] = []
     for finding in findings:
@@ -104,7 +110,16 @@ def analyze(artifact: Artifact, challenge: str = "challenge", points: int | None
             continue
         for hypothesis in plugin.hypotheses(artifact):
             findings.append(plugin.parse(plugin.run(hypothesis)))
-    findings = _dedupe_findings(findings, known_prefixes)
+    # Promote flags that only appear inside finding detail/evidence
+    # (decoded JWT claims, carved entries, strings) into candidates.
+    promoted: list[Finding] = []
+    for finding in findings:
+        extra = [f for f in find_flags(finding.detail + "\n" + finding.evidence,
+                                       ("evidence",), known_prefixes)
+                 if f.value not in {x.value for x in finding.flags}]
+        promoted.append(replace(finding, flags=finding.flags + tuple(extra))
+                        if extra else finding)
+    findings = _dedupe_findings(promoted, known_prefixes)
     if db_path:
         store = EvidenceStore(db_path)
         for finding in findings:

@@ -1,5 +1,33 @@
 # Changelog
 
+## 6.0.0 — blind-test hardening (16 Dec 2026)
+- Blind test 4/12 -> 11/12 solved on re-run (1 partial: Solidity
+  reentrancy hypothesis, no flag literal to find), LIKELY false
+  positives 9 -> 0. See BLIND_TEST.md.
+- Prose token extraction: base64/hex/JWT tokens inside sentences are
+  seeded into the decoder chain. Hex->XOR chaining fixed (printable
+  XOR ciphertext was gated out). Repeating-key XOR (IC key-length +
+  column solve + FLAG{ crib) and bounded Vigenere solve (IC + column
+  Caesar + crib + brute-forced unknown shifts) added.
+- Hash ID + bounded wordlist cracking for md5/sha1/sha256 in prose
+  ($CTF_WORDLIST -> rockyou -> expanded built-in); flag constructed
+  only when the challenge states the format template.
+- Precision: template placeholders (FLAG{password}, FLAG{lat,lon})
+  and code syntax (call{value:a}) suppressed incl. ROT13 twins;
+  unknown-prefix candidates downgraded to GUESS; decoy transforms
+  pruned; decoder gated on binaries (direct flags + string tokens
+  only); candidates capped at 20, LIKELY first.
+- Appended ZIP/gzip carving in memory with entry/size caps and
+  traversal/symlink refusal; JWT-claim and evidence flags promoted
+  to candidates; OSINT coordinate template construction; JWT/coords
+  classification signals.
+- VeToD fail-closed hardened: stock urllib honours no_proxy, which
+  silently bypassed the proxy for localhost targets — custom
+  always-proxy handler + proxy URL validation, no direct fallback.
+- Test depth: 34 -> 52 tests (RE ELF/PE variants, web-audit FP
+  fixtures, VeToD unreachable-proxy/no-direct-fallback with a live
+  local server, carving safety, solvers). ruff + mypy strict clean.
+
 ## 5.1.1 — logo-accurate banner (16 Dec 2026)
 - Banner mascot is now half-block (▀/▄) art generated offline from
   `assets/pwnpal-logo-transparent.png`: hooded pawn, flag with ball top,

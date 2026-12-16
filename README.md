@@ -12,10 +12,10 @@ checks across crypto, forensics, web, RE/pwn, and intel, and reports
 findings with honest confidence labels.
 
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-34%20passed-brightgreen)](#tests)
+[![Tests](https://img.shields.io/badge/tests-52%20passed-brightgreen)](#tests)
 [![Dependencies](https://img.shields.io/badge/runtime%20deps-zero-success)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
-[![Version](https://img.shields.io/badge/version-5.1.1-purple)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-6.0.0-purple)](CHANGELOG.md)
 
 </div>
 
@@ -44,8 +44,8 @@ PYTHONPATH=src python3 -m ctf_assistant.cli analyze challenge.zip --out report.m
 
 | Category | Coverage |
 |---|---|
-| 🔐 Crypto / encoding | Bounded decoder chaining (depth ≤4): base64/32/58/85, hex, URL, ROT13, reverse, single-byte XOR — flag checked after **every** step, full chain recorded. Hash ID, index of coincidence, RSA small-e + Wiener checks, optional RsaCtfTool detection |
-| 🔎 Forensics / stego | Magic bytes, entropy, SHA256, strings, embedded signatures, PNG text chunks, ZIP listing, PCAP summary. Safe ZIP extraction (zip-slip / symlink / size guards). Adapters for exiftool, binwalk, steghide — allowlisted, no shell, timeouts, version detection, golden-output parsers |
+| 🔐 Crypto / encoding | Bounded decoder chaining (depth ≤4): base64/32/58/85, hex, URL, ROT13, reverse, single + repeating-key XOR, bounded Vigenère solve — flag checked after **every** step, full chain recorded, encoded tokens extracted from prose. Hash ID + wordlist cracking (md5/sha1/sha256, bounded), index of coincidence, RSA small-e + Wiener checks, optional RsaCtfTool detection |
+| 🔎 Forensics / stego | Magic bytes, entropy, SHA256, strings, embedded signatures, PNG text chunks, ZIP listing, appended ZIP/gzip carving (in-memory, traversal/symlink-safe), PCAP summary. Safe ZIP extraction (zip-slip / symlink / size guards). Adapters for exiftool, binwalk, steghide — allowlisted, no shell, timeouts, version detection, golden-output parsers |
 | 🌐 Web | Offline source/header audit: HTML comments, JS endpoints, forms, SQL/SSTI/IDOR hypotheses, secret signals, JWT decode-only (never forged), cookie flags. `pwnpal probe` = GET-only through your VeToD scope proxy, exact host allowlist, rate-limited |
 | ♟️ RE / Pwn | Pure-Python ELF/PE static triage: arch, PIE/NX/RELRO/ASLR/CFG, sections, strings, suspicious APIs, canary check, pwntools scaffold generator. **Binaries are never executed** |
 | 🧭 Intel | OSINT public-artifact extraction + checklist (no facial recognition, no doxxing), Solidity patterns (reentrancy, `tx.origin`, delegatecall…), AI/ML signals (pickle = code exec, never loaded), hardware/IoT hints (UART/SPI/I2C/JTAG) |
@@ -100,14 +100,19 @@ Use PwnPal only on challenges and systems you're authorized to test.
 
 ```bash
 pip install -e ".[dev]"
-python -m pytest -q        # 34 passed
+python -m pytest -q        # 52 passed
 ruff check src tests       # clean
 mypy src                   # strict, clean
 ```
 
 Verified live on Kali Linux against all supported challenge types
 (crypto, forensics, web, RE, blockchain, OSINT, AI/ML, hardware) —
-see [KALI_TEST_WRITEUP.md](KALI_TEST_WRITEUP.md).
+see [KALI_TEST_WRITEUP.md](KALI_TEST_WRITEUP.md). Independent blind test
+(12 held-out challenges): V5 scored 4/12 solved; after V6 hardening the
+same set re-runs at **11/12 solved, 1 partial, 0 LIKELY false positives**
+— see [BLIND_TEST.md](BLIND_TEST.md) (note: the re-run set is the one
+the fixes were tuned against, so treat it as regression evidence, not a
+fresh blind score).
 
 ## Roadmap
 
@@ -118,14 +123,17 @@ see [KALI_TEST_WRITEUP.md](KALI_TEST_WRITEUP.md).
 | V3 | RE/Pwn static triage | ✅ Done |
 | V4 | OSINT / blockchain / AI-ML / hardware hints | ✅ Done |
 | V5 | Modes, team board, plugin SDK, mascot CLI | ✅ Done |
-| V6 | Optional free/local AI provider — fully usable without | 🔭 Future |
+| V6 | Blind-test hardening: prose tokens, XOR/Vigenère/hash solvers, carving, FP gating, VeToD fail-closed | ✅ Done |
+| V7 | Optional free/local AI provider — fully usable without | 🔭 Future |
 
 ## Limitations (honest)
 
 Web/RE/OSINT/blockchain/AI/hardware coverage is **hypothesis-level**:
 evidence for a human to validate, not automated exploitation. No binary
 execution or crash triage, no active web exploitation beyond rate-limited
-GET probes via VeToD, XOR is single-byte, Vigenère is hint-only, the
+GET probes via VeToD, repeating-key XOR / Vigenère solvers are bounded
+attempts (short keys, English/crib scoring — not guaranteed), hash
+cracking is wordlist-only, the
 steghide adapter reads info but doesn't crack, and address checks are
 format-only. PwnPal makes you faster and keeps your evidence honest —
 it doesn't pretend a guess is a solve.

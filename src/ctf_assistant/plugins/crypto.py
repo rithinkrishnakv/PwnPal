@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 import shutil
 
-from ..decoders import decoder_chain, hash_identify, index_of_coincidence
-from ..models import Artifact, Confidence, Finding, Hypothesis, RawResult
+from ..decoders import crack_hashes, decoder_chain, hash_identify, index_of_coincidence
+from ..models import Artifact, Confidence, Finding, FlagCandidate, Hypothesis, RawResult
 from ..rsa_checks import rsa_findings
 from .base import BasePlugin
 
@@ -42,12 +43,28 @@ class CryptoPlugin(BasePlugin):
         hashes = hash_identify(text)
         ic = index_of_coincidence(text)
         notes = []
+        hash_flags: list[FlagCandidate] = []
         if hashes:
             notes.append(f"hash length matches: {', '.join(hashes)}")
+        for cracked in crack_hashes(text):
+            notes.append(f"{cracked['algo']} cracked: {cracked['digest']} -> "
+                         f"{cracked['password']!r} (wordlist)")
+            # Only construct a flag when the challenge states the format,
+            # e.g. a FLAG{password} template; otherwise report the password.
+            template = re.search(r"([A-Za-z][A-Za-z0-9_]*)\{password\}", text)
+            if template:
+                value = f"{template.group(1)}{{{cracked['password']}}}"
+                hash_flags.append(FlagCandidate(
+                    value, Confidence.LIKELY, (f"hash-crack:{cracked['algo']}",),
+                    "password recovered by wordlist crack; format from challenge"))
+        notes += [f"hash in text: {m}" for m in
+                  sorted(set(re.findall(r"\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{40}\b"
+                                        r"|\b[0-9a-fA-F]{64}\b", text)))[:5]]
         if len(text) > 50:
             notes.append(f"index of coincidence={ic:.4f} "
                          f"({'monoalphabetic-like' if ic > 0.06 else 'polyalphabetic/Vigenere-like'})")
-        return RawResult(hypothesis.id, True, "\n".join(notes), {"notes": notes})
+        return RawResult(hypothesis.id, True, "\n".join(notes),
+                         {"notes": notes, "flags": hash_flags})
 
     def parse(self, raw: RawResult) -> Finding:
         flags = tuple(raw.data.get("flags", []))

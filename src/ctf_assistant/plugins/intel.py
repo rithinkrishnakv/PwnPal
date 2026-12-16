@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 from ..flags import find_flags
-from ..models import Artifact, Confidence, Finding, Hypothesis, RawResult
+from ..models import Artifact, Confidence, Finding, FlagCandidate, Hypothesis, RawResult
 from .base import BasePlugin
 
 SOLIDITY: list[tuple[str, str]] = [
@@ -97,6 +97,14 @@ class IntelPlugin(BasePlugin):
         text = self._artifact.content.decode(errors="ignore")
         notes = intel_notes(text, self._artifact.name)
         flags = find_flags(text, (), self.known_prefixes)
+        template = re.search(r"([A-Za-z][A-Za-z0-9_]*)\{lat,lon\}", text)
+        coords = re.search(r"(-?\d{1,3}\.\d{4,})\s*,\s*(-?\d{1,3}\.\d{4,})", text)
+        if template and coords:
+            value = f"{template.group(1)}{{{coords.group(1)},{coords.group(2)}}}"
+            flags.append(FlagCandidate(
+                value, Confidence.LIKELY, ("osint-coords",),
+                "coordinates extracted; format from challenge template"))
+            notes.append(f"constructed from template + coordinates: {value}")
         return RawResult(hypothesis.id, True, "\n".join(notes) or "no intel signals",
                          {"flags": flags, "notes": notes})
 
