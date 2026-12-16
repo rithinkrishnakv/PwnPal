@@ -20,9 +20,10 @@ _CRYPTO_KEYWORDS = (
 )
 _INTEL_SIGNALS = (
     "pragma solidity", "solidity", "tx.origin", "msg.sender", "osint",
-    "uart", "spi", "i2c", "jtag", "baud", "pickle", "prompt injection",
-    "geolocate", "0x",
+    "delegatecall", "pickle", "prompt injection", "geolocate", "0x",
 )
+# Short hardware tokens need word boundaries: "uart" hides in "Quarterly".
+_INTEL_WORD_SIGNALS = ("uart", "spi", "i2c", "jtag", "baud", "swd", "gpio")
 
 
 def _crypto_signal(text: str) -> bool:
@@ -79,7 +80,8 @@ def classify(artifact: Artifact) -> dict[str, float]:
         scores["intel"] = max(scores["intel"], 0.8)  # DMS coordinates
     if artifact.content.startswith((b"\x7fELF", b"MZ")):
         scores["reverse"] = 0.95
-    if any(s in text for s in _INTEL_SIGNALS):
+    if any(s in text for s in _INTEL_SIGNALS) or any(
+            re.search(rf"\b{s}\b", text) for s in _INTEL_WORD_SIGNALS):
         scores["intel"] = 0.8
     return scores
 
@@ -120,10 +122,15 @@ def analyze(artifact: Artifact, challenge: str = "challenge", points: int | None
     # Promote flags that only appear inside finding detail/evidence
     # (decoded JWT claims, carved entries, strings) into candidates.
     promoted: list[Finding] = []
+    # Values already reported by any plugin keep their declared provenance:
+    # a constructed flag echoed in a note ("constructed from template +
+    # coordinates: FLAG{...}") must not be re-promoted as an observed
+    # literal at LIKELY.
+    reported = {x.value for finding in findings for x in finding.flags}
     for finding in findings:
         extra = [f for f in find_flags(finding.detail + "\n" + finding.evidence,
                                        ("evidence",), known_prefixes)
-                 if f.value not in {x.value for x in finding.flags}]
+                 if f.value not in reported]
         promoted.append(replace(finding, flags=finding.flags + tuple(extra))
                         if extra else finding)
     findings = _dedupe_findings(promoted, known_prefixes)

@@ -7,6 +7,7 @@ import zipfile
 from io import BytesIO
 
 from ..adapters import run_adapter
+from ..decoders import git_object_body, zlib_decode
 from ..flags import find_flags
 from ..intake import entropy, identify
 from ..models import Artifact, Confidence, Finding, FlagCandidate, Hypothesis, RawResult
@@ -119,6 +120,23 @@ def carve_archives(data: bytes, known_prefixes: tuple[str, ...] = (),
         notes.append(f"carved gzip at offset {offset}: {len(content)} bytes")
         flags += find_flags(content.decode(errors="ignore"),
                             (f"carve-gzip@{offset}",), known_prefixes)
+        break
+    # Bare zlib stream (git object) at offset 0 or appended.
+    for offset in [0] + [m.start() for m in re.finditer(rb"\x78[\x01\x5e\x9c\xda]", data)
+                         if m.start() > 0][:5]:
+        inflated = zlib_decode(data[offset:])
+        if not inflated:
+            continue
+        git = git_object_body(inflated)
+        if git:
+            notes.append(f"zlib git {git[0]} object at offset {offset}: "
+                         f"{len(git[1])} bytes body")
+            flags += find_flags(git[1].decode(errors="ignore"),
+                                (f"zlib-git-{git[0]}@{offset}",), known_prefixes)
+        else:
+            notes.append(f"zlib stream at offset {offset}: {len(inflated)} bytes")
+            flags += find_flags(inflated.decode(errors="ignore"),
+                                (f"zlib@{offset}",), known_prefixes)
         break
     return notes, flags
 

@@ -1,5 +1,39 @@
 # Changelog
 
+## 6.3.0 — architectural confidence + blind-#3 families (16 Dec 2026)
+- **Central flag-engine scoring.** Every candidate declares provenance
+  (`literal` / `constructed` / `weak-solve` on `FlagCandidate.origin`)
+  and `flags.score_flag`/`make_flag` is the only place confidence is
+  decided; decoders/plugins no longer score their own output. Only an
+  exact observed/decoded literal may be LIKELY. Template/wrap
+  placeholders (`FLAG{WORD1WORD2}`, `part1part2`, `your_flag_here`, ...)
+  are suppressed entirely; flags constructed from parts (Morse wrap,
+  format template + cracked password / coordinates) and thin-margin
+  solver output are GUESS. `dedupe_candidates` re-scores every
+  candidate as a final gate, and engine evidence-promotion cannot
+  re-emit a reported constructed flag as an observed literal — the
+  Morse wrong-LIKELY failure mode is closed architecturally, not per
+  decoder. Note: hash-crack/coordinate constructions that were LIKELY
+  in V6.0-V6.2 are now GUESS by design.
+- **New decoder families**: Morse (with wrap-construction at GUESS),
+  Caesar brute-force over prose (thin margin = weak-solve GUESS,
+  Caesar-template twins pruned), chr()/code-point lists, bare
+  zlib/gzip + git-object header stripping, base64/hex split across
+  DNS TXT records rejoined in order.
+- **RSA Wiener now decrypts**: recovered (or given) d is applied to c
+  and verified by re-encryption before the plaintext is reported;
+  small-e root plaintext is decoded too.
+- **Padding-oracle hypothesis** for CBC + padding-validity leak text;
+  hex labelled `iv=`/`ciphertext=` is no longer hash-identified or
+  hash-cracked. Classification nits: `uart` word-boundary (no longer
+  fires on "Quarterly"), delegatecall raises intel, SQLite/zlib typing.
+- **Blind set #3 re-run**: 8/9 flag-bearing solved at LIKELY, Morse
+  flag recovered exactly at GUESS (constructed), 3/3 partial-ceiling
+  hypotheses, 0 false positives (was 3/9, 2/3, 1 LIKELY FP).
+  Regression evidence on the tuned-against set. Blind #1/#2 artifacts
+  no longer exist on disk; their cases live in the test suite.
+- **Tests 141 -> 156**, ruff + mypy strict clean.
+
 ## 6.2.0 — VeToD proxy security + blind set #3 (16 Dec 2026)
 - **VeToD fetch actually proxies now.** The always-proxy handler passed
   the full proxy URL to `set_proxy()` (which wants host:port), so

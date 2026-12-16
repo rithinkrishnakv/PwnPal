@@ -205,7 +205,7 @@ def test_dms_parse_and_construct():
     assert parse_dms_coordinates(text) == [(10.52, 76.23)]
     flags = flags_of(Artifact("c.txt", text=text))
     assert any(f.value == "FLAG{10.52000,76.23000}"
-               and f.confidence is Confidence.LIKELY for f in flags)
+               and f.confidence is Confidence.GUESS for f in flags)  # constructed: V6.3
     assert classify(Artifact("c.txt", text=text))["intel"] >= 0.8
     assert any("DMS" in n for n in intel_notes(text))
 

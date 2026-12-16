@@ -40,6 +40,7 @@ V5 Assisted/Learning, team board, timed mode, plugin SDK — DONE 16 Dec.
 V6 Blind-test hardening — DONE 16 Dec (6.0.0): prose token extraction, repeating-XOR/Vigenere/hash solvers, archive carving, FP gating, VeToD fail-closed (no_proxy bypass closed).
 V6.1 Confidence honesty + coverage — DONE 16 Dec (6.1.0): thin-margin solver keys downgrade to GUESS, prose gating, RSA common-modulus, ECB detector, PHP SQLi taint, DMS coordinates.
 V6.2 Proxy security + docs sync — DONE 16 Dec (6.2.0): VeToD fetch actually proxies (hostport bug fixed), guarded redirects (internal/scheme/downgrade/out-of-scope refused), internal-host parsing in all IP encodings, DNS-rebinding/no_proxy/proxy-failure tests, blind set #3.
+V6.3 Architectural confidence + blind-#3 families — DONE 16 Dec (6.3.0): central provenance scoring (only exact literals LIKELY; constructed/weak GUESS; templates suppressed; dedupe final gate), Morse/Caesar/chr-list/zlib-git/TXT-reassembly decoders, Wiener decrypt, padding-oracle hypothesis.
 V7 Optional AI provider interface (user-supplied/free/local models), fully usable without it — FUTURE, not started.
 
 ## Testing
@@ -75,5 +76,5 @@ Solve easy/medium fixture set end-to-end, useful evidence on hard ones, zero unl
   flag-bearing + 3/3 ceiling, 0 LIKELY FP).
 - V6.2.0 proxy security pass + blind set #3 (fresh constructions:
   3/9 flag-bearing solved, 2/3 ceiling, 1 LIKELY FP — see
-  BLIND_TEST_3.md). 141 tests, ruff + mypy strict clean.
-- Current version: 6.2.0 (pyproject / README badges are canonical).
+  BLIND_TEST_3.md). 156 tests, ruff + mypy strict clean.
+- Current version: 6.3.0 (pyproject / README badges are canonical).

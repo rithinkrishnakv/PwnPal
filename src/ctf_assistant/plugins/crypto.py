@@ -4,8 +4,8 @@ import re
 import shutil
 
 from ..decoders import crack_hashes, decoder_chain, ecb_notes, hash_identify, index_of_coincidence
-from ..flags import find_flags
-from ..models import Artifact, Confidence, Finding, FlagCandidate, Hypothesis, RawResult
+from ..flags import find_flags, make_flag
+from ..models import Artifact, Confidence, Finding, Hypothesis, RawResult
 from ..rsa_checks import rsa_findings
 from .base import BasePlugin
 
@@ -47,7 +47,7 @@ class CryptoPlugin(BasePlugin):
         hashes = hash_identify(text)
         ic = index_of_coincidence(text)
         notes = []
-        hash_flags: list[FlagCandidate] = []
+        hash_flags = []
         if hashes:
             notes.append(f"hash length matches: {', '.join(hashes)}")
         for cracked in crack_hashes(text):
@@ -58,13 +58,29 @@ class CryptoPlugin(BasePlugin):
             template = re.search(r"([A-Za-z][A-Za-z0-9_]*)\{password\}", text)
             if template:
                 value = f"{template.group(1)}{{{cracked['password']}}}"
-                hash_flags.append(FlagCandidate(
-                    value, Confidence.LIKELY, (f"hash-crack:{cracked['algo']}",),
-                    "password recovered by wordlist crack; format from challenge"))
+                candidate = make_flag(
+                    value, (f"hash-crack:{cracked['algo']}",),
+                    origin="constructed",
+                    evidence="password recovered by wordlist crack; "
+                             "format from challenge")
+                if candidate is not None:
+                    hash_flags.append(candidate)
         notes += ecb_notes(text)
+        lower = text.lower()
+        if "cbc" in lower and "padding" in lower and any(
+                w in lower for w in ("oracle", "padding ok", "padding error",
+                                     "valid padding", "invalid padding")):
+            notes.append("AES-CBC padding-oracle hypothesis: server leaks "
+                         "padding validity; decrypt byte-by-byte via crafted "
+                         "IV/previous-block (hypothesis only, no key needed)")
+        # Hex labelled iv=/ciphertext=/ct= is cipher material, not a hash.
+        labelled = {m.group(1).lower() for m in re.finditer(
+            r"\b(?:iv|ciphertext|ct|nonce|salt)\s*[:=]\s*([0-9a-fA-F]+)", text)}
         notes += [f"hash in text: {m}" for m in
-                  sorted(set(re.findall(r"\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{40}\b"
-                                        r"|\b[0-9a-fA-F]{64}\b", text)))[:5]]
+                  sorted({m for m in re.findall(
+                      r"\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{40}\b"
+                      r"|\b[0-9a-fA-F]{64}\b", text)
+                      if m.lower() not in labelled})[:5]]
         if len(text) > 50:
             notes.append(f"index of coincidence={ic:.4f} "
                          f"({'monoalphabetic-like' if ic > 0.06 else 'polyalphabetic/Vigenere-like'})")

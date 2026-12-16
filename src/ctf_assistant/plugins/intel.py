@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import re
 
-from ..flags import find_flags
-from ..models import Artifact, Confidence, Finding, FlagCandidate, Hypothesis, RawResult
+from ..flags import find_flags, make_flag
+from ..models import Artifact, Confidence, Finding, Hypothesis, RawResult
 from .base import BasePlugin
 
 SOLIDITY: list[tuple[str, str]] = [
@@ -114,7 +114,8 @@ def intel_notes(text: str, name: str = "") -> list[str]:
     if name.endswith((".pkl", ".pickle", ".pt", ".pth")):
         notes.append("Pickle/torch artifact: DO NOT load; inspect statically/sandbox only")
     # Hardware / IoT / media
-    hw = [k for k in HARDWARE if k in lower]
+    hw = [k for k in HARDWARE
+          if re.search(rf"\b{re.escape(k)}\b", lower)]
     if hw:
         notes.append(f"Hardware signals {hw}: identify interface/voltage/baud, "
                      "capture with logic analyzer, dump firmware read-only, "
@@ -153,9 +154,11 @@ class IntelPlugin(BasePlugin):
         if template and coords:
             sep = template.group(2)
             value = f"{template.group(1)}{{{coords.group(1)}{sep}{coords.group(2)}}}"
-            flags.append(FlagCandidate(
-                value, Confidence.LIKELY, ("osint-coords",),
-                "coordinates extracted; format from challenge template"))
+            candidate = make_flag(
+                value, ("osint-coords",), origin="constructed",
+                evidence="coordinates extracted; format from challenge template")
+            if candidate is not None:
+                flags.append(candidate)
             notes.append(f"constructed from template + coordinates: {value}")
         elif template:
             dms = parse_dms_coordinates(text)
@@ -166,10 +169,12 @@ class IntelPlugin(BasePlugin):
                 sep = template.group(2)
                 value = (f"{template.group(1)}{{{lat:.{places}f}{sep}"
                          f"{lon:.{places}f}}}")
-                flags.append(FlagCandidate(
-                    value, Confidence.LIKELY, ("osint-dms-coords",),
-                    "DMS coordinates converted to decimal; format and "
-                    "precision from challenge template"))
+                candidate = make_flag(
+                    value, ("osint-dms-coords",), origin="constructed",
+                    evidence="DMS coordinates converted to decimal; format "
+                             "and precision from challenge template")
+                if candidate is not None:
+                    flags.append(candidate)
                 notes.append(f"constructed from template + DMS coordinates: {value}")
         return RawResult(hypothesis.id, True, "\n".join(notes) or "no intel signals",
                          {"flags": flags, "notes": notes})

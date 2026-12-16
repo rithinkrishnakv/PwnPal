@@ -55,6 +55,12 @@ class FlagCandidate:
     confidence: Confidence
     chain: tuple[str, ...] = ()
     evidence: str = ""
+    # Provenance, scored centrally in flags.py: "literal" = the exact
+    # flag string appeared in evidence/decoded output; "constructed" =
+    # assembled from parts (template + password/coords/decoded words);
+    # "weak-solve" = decoded via a thin-margin solver key. Only literal
+    # candidates may be LIKELY.
+    origin: str = "literal"
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

@@ -18,6 +18,7 @@ MAGICS: list[tuple[bytes, str]] = [
     (b"MZ", "PE executable (never auto-run)"), (b"RIFF", "RIFF/WAV"),
     (b"\xd4\xc3\xb2\xa1", "PCAP"), (b"\xa1\xb2\xc3\xd4", "PCAP"),
     (b"\x0a\x0d\x0d\x0a", "PCAPNG"), (b"\x1f\x8b", "gzip"),
+    (b"SQLite format 3\x00", "SQLite database"),
 ]
 
 
@@ -29,6 +30,8 @@ def entropy(data: bytes) -> float:
 
 
 def identify(data: bytes) -> str:
+    if len(data) >= 2 and data[0] == 0x78 and (data[0] * 256 + data[1]) % 31 == 0:
+        return "zlib stream (git object?)"
     for magic, label in MAGICS:
         if data.startswith(magic):
             return label

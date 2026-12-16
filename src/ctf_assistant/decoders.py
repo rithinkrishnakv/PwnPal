@@ -3,15 +3,17 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import gzip
 import hashlib
 import math
 import re
+import zlib
 from collections import deque
 from dataclasses import dataclass
 from urllib.parse import unquote_to_bytes
 
-from .flags import dedupe_candidates, find_flags, is_template_flag
-from .models import Confidence, FlagCandidate
+from .flags import dedupe_candidates, find_flags, is_template_flag, make_flag, rescore
+from .models import FlagCandidate
 from .wordlist import iter_words
 
 MAX_BYTES = 1_000_000
@@ -430,6 +432,185 @@ def extract_tokens(data: bytes, cap: int = 50) -> list[bytes]:
     return tokens
 
 
+_MORSE = {
+    ".-": "A", "-...": "B", "-.-.": "C", "-..": "D", ".": "E", "..-.": "F",
+    "--.": "G", "....": "H", "..": "I", ".---": "J", "-.-": "K", ".-..": "L",
+    "--": "M", "-.": "N", "---": "O", ".--.": "P", "--.-": "Q", ".-.": "R",
+    "...": "S", "-": "T", "..-": "U", "...-": "V", ".--": "W", "-..-": "X",
+    "-.--": "Y", "--..": "Z", "-----": "0", ".----": "1", "..---": "2",
+    "...--": "3", "....-": "4", ".....": "5", "-....": "6", "--...": "7",
+    "---..": "8", "----.": "9", ".-.-.-": ".", "--..--": ",", "..--..": "?",
+    "-.-.--": "!", "-....-": "-", "..--.-": "_", "-..-.": "/",
+}
+_MORSE_RUN = re.compile(r"(?:[.-]{1,7}(?:\s+|$)|/\s*){5,}")
+
+
+def morse_decode(text: str) -> list[str]:
+    """Decode Morse token runs (words split by /) found in text.
+
+    Requires a run of >=5 valid dot/dash tokens so prose dashes and
+    bullet lists do not trigger it. Returns decoded strings, words
+    space-separated.
+    """
+    out: list[str] = []
+    for match in _MORSE_RUN.finditer(text):
+        tokens = match.group(0).split()
+        if len(tokens) < 5 or not all(t == "/" or t in _MORSE for t in tokens):
+            continue
+        words: list[str] = []
+        current = ""
+        for token in tokens:
+            if token == "/":
+                if current:
+                    words.append(current)
+                    current = ""
+            else:
+                current += _MORSE[token]
+        if current:
+            words.append(current)
+        if words:
+            out.append(" ".join(words))
+    return out
+
+
+def _caesar_apply(text: str, shift: int) -> str:
+    out = []
+    for ch in text:
+        if ch.isalpha():
+            base = 65 if ch.isupper() else 97
+            out.append(chr((ord(ch) - base - shift) % 26 + base))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def caesar_candidates(text: str) -> list[tuple[int, str, bool]]:
+    """Brute-force 25 Caesar shifts over prose; (shift, plaintext, weak).
+
+    Only the best shift is returned, and only when it clearly beats both
+    the original text and the runner-up (or reveals a flag literal).
+    Weak = thin score margin over the runner-up, so any flag from it is
+    GUESS via central scoring.
+    """
+    if sum(c.isalpha() for c in text) < 30:
+        return []
+    def likely_flag(plain: str) -> bool:
+        return any(f.confidence.value == "LIKELY" for f in find_flags(plain))
+
+    scored = sorted(
+        ((_plain_score(_caesar_apply(text, shift))
+          + (10.0 if likely_flag(_caesar_apply(text, shift)) else 0.0), shift)
+         for shift in range(1, 26)),
+        reverse=True)
+    best_score, best_shift = scored[0]
+    plain = _caesar_apply(text, best_shift)
+    if not likely_flag(plain) and best_score <= _plain_score(text) + 2.0:
+        return []
+    weak = best_score - scored[1][0] < 2.0 and not likely_flag(plain)
+    return [(best_shift, plain, weak)]
+
+
+_CHR_LIST = re.compile(r"\[([\d\s,xXa-fA-F]{11,})\]")
+_CHR_CALLS = re.compile(r"(?:chr\(\s*(0x[0-9a-fA-F]+|\d+)\s*\)\s*\+?\s*){4,}")
+
+
+def chr_list_decode(text: str) -> list[bytes]:
+    """Integer code-point lists: [70, 76, ...], bytes([0x46, ...]),
+    chr(70)+chr(76)+... — decoded when values are printable ASCII."""
+    out: list[bytes] = []
+    lists: list[list[int]] = []
+    for match in _CHR_LIST.finditer(text):
+        parts = [p.strip() for p in match.group(1).split(",") if p.strip()]
+        try:
+            values = [int(p, 0) for p in parts]
+        except ValueError:
+            continue
+        if len(values) >= 4:
+            lists.append(values)
+    for match in _CHR_CALLS.finditer(text):
+        values = [int(v, 0) for v in
+                  re.findall(r"chr\(\s*(0x[0-9a-fA-F]+|\d+)\s*\)", match.group(0))]
+        if len(values) >= 4:
+            lists.append(values)
+    for values in lists:
+        if all(9 <= v <= 126 for v in values):
+            out.append(bytes(values))
+    return out
+
+
+def _bounded_decompress(data: bytes, wbits: int,
+                        cap: int = 5_000_000) -> bytes | None:
+    try:
+        obj = zlib.decompressobj(wbits)
+        out = obj.decompress(data, cap + 1)
+    except zlib.error:
+        return None
+    if len(out) > cap or not out:
+        return None
+    return out
+
+
+def zlib_decode(data: bytes) -> bytes | None:
+    """Bare zlib/gzip blob (git objects are zlib streams). Bounded."""
+    if data[:2] == b"\x1f\x8b":
+        try:
+            out = gzip.decompress(data[:MAX_BYTES])
+        except (OSError, EOFError):
+            return None
+        return out[:5_000_000] or None
+    if len(data) >= 2 and data[0] == 0x78 and (data[0] * 256 + data[1]) % 31 == 0:
+        return _bounded_decompress(data, zlib.MAX_WBITS)
+    return None
+
+
+_GIT_HEADER = re.compile(rb"^(commit|tree|blob|tag) (\d+)\x00")
+
+
+def git_object_body(data: bytes) -> tuple[str, bytes] | None:
+    """Strip a git object header (`commit <size>\\0`) after zlib decode."""
+    match = _GIT_HEADER.match(data)
+    if not match:
+        return None
+    body = data[match.end():]
+    if int(match.group(2)) != len(body):
+        return None
+    return match.group(1).decode(), body
+
+
+_TXT_RECORD = re.compile(r"\bTXT\b[^\n\"']*[\"']([^\"']+)[\"']", re.IGNORECASE)
+_ENCODED_FRAGMENT = re.compile(r"^[A-Za-z0-9+/=_-]{8,}$")
+
+
+def txt_reassembly(data: bytes) -> list[bytes]:
+    """Base64/hex split across DNS TXT records, rejoined in record order.
+
+    Only encoded-shaped fragments join; SPF/other TXT values break a run
+    rather than polluting it. Consecutive runs of >=2 fragments and the
+    full in-order join are both seeded.
+    """
+    text = data.decode(errors="ignore")
+    fragments = [m.group(1).strip() for m in _TXT_RECORD.finditer(text)]
+    if len(fragments) < 2:
+        return []
+    out: list[bytes] = []
+    run: list[str] = []
+
+    def flush() -> None:
+        if len(run) >= 2:
+            joined = "".join(run).encode()
+            if joined not in out:
+                out.append(joined)
+
+    for fragment in fragments:
+        if _ENCODED_FRAGMENT.match(fragment):
+            run.append(fragment)
+        else:
+            flush()
+            run = []
+    flush()
+    return out
+
+
 PRIMITIVES = {
     "base64": _b64,
     "base32": _b32,
@@ -510,6 +691,10 @@ def decoder_chain(
             if hash(token) not in seen:
                 seen.add(hash(token))
                 queue.append(DecodeNode(token, ("prose-token",)))
+        for joined in txt_reassembly(data):
+            if hash(joined) not in seen:
+                seen.add(hash(joined))
+                queue.append(DecodeNode(joined, ("txt-reassembly",)))
     flags_by_value: dict[str, FlagCandidate] = {}
     visited: list[DecodeNode] = []
     while queue and len(visited) < max_nodes:
@@ -517,35 +702,92 @@ def decoder_chain(
         visited.append(node)
         text = node.data.decode(errors="ignore")
         weak_solve = any(step.endswith("~weak") for step in node.chain)
-        for flag in find_flags(text, node.chain, known_prefixes):
-            if weak_solve and flag.confidence is Confidence.LIKELY:
-                # Thin key-column margin: the key may be a byte off, so
-                # the flag may be a character off. GUESS, never LIKELY.
-                flag = FlagCandidate(
-                    flag.value, Confidence.GUESS, flag.chain,
-                    flag.evidence + "; solver key-column margin thin, "
-                    "downgraded to GUESS")
+        for found in find_flags(text, node.chain, known_prefixes):
+            # Thin-margin solver output is re-scored centrally as
+            # weak-solve provenance: GUESS, never LIKELY.
+            flag = rescore(found, "weak-solve", known_prefixes) \
+                if weak_solve else found
+            if flag is None:
+                continue
             current = flags_by_value.get(flag.value)
             if current is None or (
-                    (flag.confidence is Confidence.LIKELY)
-                    > (current.confidence is Confidence.LIKELY)):
+                    (flag.confidence.value == "LIKELY")
+                    > (current.confidence.value == "LIKELY")):
                 flags_by_value[flag.value] = flag
         if len(node.chain) >= max_depth:
             continue
-        if binary and not node.chain:
-            continue  # whole-body transforms on binaries = FP flood
         candidates: list[tuple[str, bytes]] = []
+        # Bare zlib/gzip (git objects) decompresses even on a binary root:
+        # it is a container decode, not a whole-body transform.
+        inflated = zlib_decode(node.data)
+        if inflated:
+            git = git_object_body(inflated)
+            if git:
+                candidates.append((f"zlib-git-{git[0]}", git[1]))
+            candidates.append(("zlib", inflated))
+        if binary and not node.chain:
+            # Whole-body transforms on binaries = FP flood; container
+            # decodes above are the only root transforms allowed.
+            for name, out in candidates:
+                if out and len(out) <= MAX_BYTES and hash(out) not in seen:
+                    seen.add(hash(out))
+                    queue.append(DecodeNode(out, (name,)))
+            continue
         for name, fn in PRIMITIVES.items():
             if node.chain and node.chain[-1] == name and name in {"rot13", "reverse"}:
                 continue
+            prim_out: bytes | None
             try:
-                out = fn(node.data)
+                prim_out = fn(node.data)
             except (ValueError, UnicodeDecodeError):
-                out = None
-            if out:
-                candidates.append((name, out))
+                prim_out = None
+            if prim_out:
+                candidates.append((name, prim_out))
+        if printable_ratio(node.data) > 0.9:
+            for decoded_morse in morse_decode(text):
+                candidates.append(("morse", decoded_morse.encode()))
+                # Wrap instruction ("Wrap the decoded words as
+                # FLAG{WORD1WORD2}") or decoded "FLAG <words>": the
+                # assembled flag is constructed, never LIKELY.
+                words = decoded_morse.split()
+                wrap = re.search(r"([A-Za-z][A-Za-z0-9_]*)\{[A-Za-z0-9_]*\}",
+                                 text)
+                prefix = None
+                body_words = words
+                if words and words[0].lower() in (
+                        "flag", "ctf", "oxcode", "picoctf", "htb", "thm"):
+                    prefix, body_words = words[0].upper(), words[1:]
+                elif wrap and is_template_flag(wrap.group(0)):
+                    prefix = wrap.group(1)
+                if prefix and body_words:
+                    value = f"{prefix}{{{''.join(body_words)}}}"
+                    candidate = make_flag(
+                        value, (*node.chain, "morse-wrap"),
+                        origin="constructed", known_prefixes=known_prefixes,
+                        evidence=f"Morse decoded {decoded_morse!r}; wrapped "
+                                 "per challenge instruction")
+                    if candidate is not None and \
+                            candidate.value not in flags_by_value:
+                        flags_by_value[candidate.value] = candidate
+            for decoded_chr in chr_list_decode(text):
+                candidates.append(("chr-list", decoded_chr))
         node_flags = find_flags(text, (), known_prefixes)
         has_known = any(f.confidence.value == "LIKELY" for f in node_flags)
+        # Caesar brute-force over prose: monoalphabetic IC, a flag-shaped
+        # token, or an explicit hint. Exact literal after shifting may
+        # be LIKELY; thin score margin is weak-solve GUESS.
+        if (not has_known and printable_ratio(node.data) > 0.9
+                and not any(step.startswith(("caesar", "vigenere", "rot13"))
+                            for step in node.chain)
+                and (index_of_coincidence(text) > 0.055
+                     or any(not is_template_flag(m.group(0)) for m in
+                            re.finditer(r"[A-Za-z]{2,30}\{[^\s{}]{3,200}\}",
+                                        text))
+                     or any(w in text.lower() for w in
+                            ("caesar", "shift cipher", "rot-")))):
+            for shift, plain, weak in caesar_candidates(text):
+                step = f"caesar:{shift}" + ("~weak" if weak else "")
+                candidates.append((step, plain.encode()))
         # Solvers only run on ciphertext-shaped nodes. Plain prose fed to
         # XOR/Vigenere manufactures GUESS flags from sentences, and so do
         # prose children manufactured by rot13/reverse/base85. A decoded
@@ -685,10 +927,14 @@ def crack_hashes(text: str, cap: int = 200_000) -> list[dict[str, str]]:
     Bounded: at most `cap` words from $CTF_WORDLIST / rockyou / built-in.
     Returns [{algo, digest, password}] for cracked hashes only.
     """
+    labelled = {m.group(1).lower() for m in re.finditer(
+        r"\b(?:iv|ciphertext|ct|nonce|salt)\s*[:=]\s*([0-9a-fA-F]+)", text)}
     digests: dict[str, str] = {}
     for match in re.finditer(r"\b[0-9a-fA-F]{32}\b|\b[0-9a-fA-F]{40}\b|\b[0-9a-fA-F]{64}\b",
                              text):
         digest = match.group(0).lower()
+        if digest in labelled:
+            continue  # cipher material labelled as such, not a hash
         digests[digest] = _HASH_ALGOS[len(digest)]
     if not digests:
         return []

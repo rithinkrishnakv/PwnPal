@@ -72,3 +72,24 @@ under `/tmp/pwnpal-blind3/` during the run; one CLI run each, `--json`
 output scored against ground truth. No solver tuning after seeing
 results — fixes above are for a later version, to be validated on a
 future fresh set, not this one.
+
+## V6.3 re-run (16 Dec 2026, regression evidence)
+
+Same 12 artifacts, after architectural confidence scoring + the ranked
+fixes above (Morse, Caesar, chr-list, zlib/git, TXT reassembly, Wiener
+decrypt, padding-oracle hypothesis, template suppression):
+
+- **Flag-bearing: 8/9 solved at LIKELY** (Caesar, EXIF, PDF, SQLite,
+  chr-list, git object, TXT reassembly, Wiener) **+ Morse flag
+  recovered exactly at GUESS** — wrap-constructed flags are GUESS by
+  design under central provenance scoring, so it does not count as a
+  LIKELY solve.
+- **Partial-ceiling: 3/3** (SSTI, delegatecall, padding-oracle).
+- **0 false positives** (9 candidates, all exact); the template
+  `FLAG{WORD1WORD2}` is suppressed, not emitted.
+- Classification nits fixed: PDF intel back to 0.1 (`uart` word
+  boundary), delegatecall intel 0.8, SQLite/zlib typed.
+
+This set was tuned against, so this is regression evidence, not a
+fresh blind score. Blind #1/#2 artifacts no longer exist on disk;
+their cases are encoded in the 156-test suite.

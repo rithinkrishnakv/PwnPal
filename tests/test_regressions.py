@@ -10,13 +10,13 @@ from ctf_assistant.models import Artifact, Confidence, FlagCandidate
 
 def test_dedupe_keeps_best_confidence_shortest_chain():
     dupes = [
-        FlagCandidate("FLAG{x}", Confidence.GUESS, ("base64", "rot13")),
-        FlagCandidate("FLAG{x}", Confidence.LIKELY, ("base64", "base32")),
-        FlagCandidate("FLAG{x}", Confidence.LIKELY, ()),
-        FlagCandidate("FLAG{y}", Confidence.LIKELY, ("hex",)),
+        FlagCandidate("FLAG{real_x}", Confidence.GUESS, ("base64", "rot13")),
+        FlagCandidate("FLAG{real_x}", Confidence.LIKELY, ("base64", "base32")),
+        FlagCandidate("FLAG{real_x}", Confidence.LIKELY, ()),
+        FlagCandidate("FLAG{real_y}", Confidence.LIKELY, ("hex",)),
     ]
     kept = dedupe_candidates(dupes)
-    assert [f.value for f in kept] == ["FLAG{x}", "FLAG{y}"]
+    assert [f.value for f in kept] == ["FLAG{real_x}", "FLAG{real_y}"]
     assert kept[0].confidence is Confidence.LIKELY and kept[0].chain == ()
 
 

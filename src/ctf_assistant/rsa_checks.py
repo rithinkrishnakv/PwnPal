@@ -112,20 +112,34 @@ def rsa_findings(text: str) -> list[str]:
         if c is not None:
             root = integer_nth_root(c, e)
             if root is not None:
-                notes.append(f"c is an exact {e}-th power; plaintext integer={root}")
+                raw = root.to_bytes((root.bit_length() + 7) // 8, "big")
+                notes.append(f"c is an exact {e}-th power; plaintext integer={root} "
+                             f"plaintext={raw.decode(errors='replace')!r}")
     if n and e:
-        d = wiener(n, e)
+        recovered = wiener(n, e)
+        d = recovered or vals.get("d")
         if d:
-            notes.append(f"Wiener attack recovered private exponent d={d}")
+            notes.append(f"Wiener attack recovered private exponent d={d}"
+                         if recovered else f"private exponent d={d} given")
+            if c is not None:
+                m = pow(c, d, n)
+                if pow(m, e, n) == c % n:
+                    raw = m.to_bytes((m.bit_length() + 7) // 8, "big")
+                    notes.append("Wiener d applied to c, verified by "
+                                 f"re-encryption; plaintext="
+                                 f"{raw.decode(errors='replace')!r}")
+                else:
+                    notes.append("recovered d does not verify against c "
+                                 "(padding or mismatched parameters)")
     if n and math.isqrt(n) ** 2 == n:
         notes.append("n is a perfect square (p == q)")
     e1, c1, e2, c2 = vals.get("e1"), vals.get("c1"), vals.get("e2"), vals.get("c2")
     if n and e1 and c1 is not None and e2 and c2 is not None:
         notes.append(f"common-modulus shape: one n, e1={e1}, e2={e2} "
                      "(same message encrypted twice?)")
-        m = common_modulus(n, e1, c1, e2, c2)
-        if m is not None:
-            raw = m.to_bytes((m.bit_length() + 7) // 8, "big")
+        cm = common_modulus(n, e1, c1, e2, c2)
+        if cm is not None:
+            raw = cm.to_bytes((cm.bit_length() + 7) // 8, "big")
             plain = raw.decode(errors="replace")
             notes.append("common-modulus Bezout solve verified by "
                          f"re-encryption; plaintext={plain!r}")

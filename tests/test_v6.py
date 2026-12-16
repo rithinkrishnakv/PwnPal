@@ -94,8 +94,8 @@ def test_hash_crack_all_algos_and_template_flag():
         assert cracked == [{"algo": algo, "digest": digest, "password": pw}]
     digest = hashlib.md5(b"sunshine").hexdigest()
     flags = flags_of(Artifact("c.txt", text=f"md5: {digest}\nflag format FLAG{{password}}"))
-    assert any(f.value == "FLAG{sunshine}" and f.confidence is Confidence.LIKELY
-               for f in flags)
+    assert any(f.value == "FLAG{sunshine}" and f.confidence is Confidence.GUESS
+               for f in flags)  # constructed: V6.3
     assert not any(f.value == "FLAG{password}" for f in flags)
 
 
@@ -162,7 +162,7 @@ def test_osint_coords_template_construction():
     text = "Photo near 9.9816, 76.2999 at sunrise. Flag is FLAG{lat,lon}."
     flags = flags_of(Artifact("c.txt", text=text))
     assert any(f.value == "FLAG{9.9816,76.2999}"
-               and f.confidence is Confidence.LIKELY for f in flags)
+               and f.confidence is Confidence.GUESS for f in flags)  # constructed: V6.3
     assert classify(Artifact("c.txt", text=text))["intel"] >= 0.8
 
 
